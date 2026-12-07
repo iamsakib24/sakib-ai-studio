@@ -1,0 +1,780 @@
+/* =====================================================================
+   Sakib AI Studio — Bangla voice clone + TTS (100% static, GitHub Pages)
+   API key thake shudhu browser-er localStorage-e. Kono server lage na.
+   ===================================================================== */
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const BN = "০১২৩৪৫৬৭৮৯";
+const bn = (x) => String(x).replace(/\d/g, (d) => BN[d]);
+const fmt = (s) => { s = Math.max(0, s || 0); return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const MAX_TEXT = 5000;
+const SR = 24000;
+const LS = {
+  get: (k, d) => { try { const v = localStorage.getItem("sas_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem("sas_" + k, JSON.stringify(v)); } catch {} },
+  del: (k) => { try { localStorage.removeItem("sas_" + k); } catch {} },
+};
+
+/* =====================================================================
+   1) TEXT PROCESSOR — auto pause er brain
+   ===================================================================== */
+const AUTO_PAUSES = { comma: 0.22, dash: 0.30, ellipsis: 0.60, sentence: 0.55, question: 0.65, exclaim: 0.60, paragraph: 1.00 };
+const PACE = { slow: 1.35, normal: 1.0, fast: 0.72 };
+const MAX_CHUNK = 260;
+const MANUAL_RE = /\[\s*(?:থামো|থামুন|বিরতি|pause|p|break)\s*([0-9০-৯]+(?:[.৷][0-9০-৯]+)?)?\s*(?:s|sec|সে)?\s*\]/gi;
+const SENT_RE = /(।|॥|\?|!|(?<!\.)\.(?!\.)(?=\s|$)|\.{3,}|…)/g;
+const SOFT_RE = /(,|;|:|—|–)/g;
+const SPEAKABLE = /[ঀ-৿A-Za-z0-9]/;
+
+const bnNum = (s, d) => {
+  if (!s) return d;
+  const n = parseFloat(s.replace(/[০-৯]/g, (c) => BN.indexOf(c)).replace("৷", "."));
+  return isNaN(n) ? d : Math.max(0, Math.min(10, n));
+};
+function classify(p) {
+  p = p.trimEnd();
+  if (p.endsWith("...") || p.endsWith("…")) return "ellipsis";
+  if (p.endsWith("?")) return "question";
+  if (p.endsWith("!")) return "exclaim";
+  if (/[।॥.]$/.test(p)) return "sentence";
+  if (/[,;:]$/.test(p)) return "comma";
+  if (/[—–]$/.test(p)) return "dash";
+  return "sentence";
+}
+function splitKeep(text, re) {
+  const out = []; let last = 0; re.lastIndex = 0; let m;
+  while ((m = re.exec(text))) {
+    const piece = text.slice(last, m.index + m[0].length).trim();
+    if (piece) out.push(piece);
+    last = m.index + m[0].length;
+  }
+  const tail = text.slice(last).trim(); if (tail) out.push(tail);
+  return out;
+}
+function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false, custom = {}, maxChunk = MAX_CHUNK } = {}) {
+  const P = { ...AUTO_PAUSES };
+  if (mode === "custom") for (const k in custom) if (k in P) P[k] = Math.max(0, Math.min(10, +custom[k] || 0));
+  const f = mode === "auto" ? PACE[pace] || 1 : 1;
+  text = (text || "").replace(/\r\n?/g, "\n").replace(/[ \t ]+/g, " ");
+  const chunks = [];
+  const addPause = (s, why) => { if (!chunks.length) return; const c = chunks[chunks.length - 1]; c.pause += s; c.reason += "+" + why; };
+  const paras = text.split(/\n/);
+  paras.forEach((para, pi) => {
+    para = para.trim(); if (!para) return;
+    const segs = []; let pos = 0; MANUAL_RE.lastIndex = 0; let m;
+    while ((m = MANUAL_RE.exec(para))) { segs.push([para.slice(pos, m.index), null]); segs.push(["", bnNum(m[1], 1)]); pos = m.index + m[0].length; }
+    segs.push([para.slice(pos), null]);
+    for (const [segText, manual] of segs) {
+      if (manual !== null) { addPause(manual, "manual"); continue; }
+      for (const sent of splitKeep(segText, SENT_RE)) {
+        if (!SPEAKABLE.test(sent)) { if (chunks.length) chunks[chunks.length - 1].text += sent; continue; }
+        const kind = classify(sent);
+        let pieces = [sent];
+        if (splitCommas || sent.length > maxChunk) {
+          const merged = [];
+          for (const pc of splitKeep(sent, SOFT_RE)) {
+            if (merged.length && (merged[merged.length - 1].length < 12 || !SPEAKABLE.test(pc))) merged[merged.length - 1] += " " + pc;
+            else merged.push(pc);
+          }
+          pieces = merged;
+        }
+        pieces.forEach((pc, i) => {
+          const last = i === pieces.length - 1, k = last ? kind : classify(pc);
+          let base = P[k];
+          if (mode === "auto" && last && k !== "comma") base += Math.min(0.25, sent.length / 600);
+          chunks.push({ text: pc, pause: +(base * f).toFixed(3), reason: k });
+        });
+      }
+    }
+    const hasMore = paras.slice(pi + 1).some((x) => x.trim());
+    if (hasMore && chunks.length) addPause(P.paragraph * f - chunks[chunks.length - 1].pause * 0.5, "paragraph");
+  });
+  if (chunks.length) chunks[chunks.length - 1].pause = 0;
+  chunks.forEach((c, i) => { c.i = i; c.pause = Math.max(0, +c.pause.toFixed(3)); });
+  return chunks;
+}
+
+/* =====================================================================
+   2) AUDIO UTILS — silence trim, stitch, WAV / MP3
+   ===================================================================== */
+function trimSilence(a, sr = SR, thDb = -42, keepMs = 35) {
+  const win = Math.max(1, Math.floor(sr * 0.01)), n = Math.floor(a.length / win);
+  let first = -1, last = -1;
+  for (let i = 0; i < n; i++) {
+    let s = 0; for (let j = i * win; j < (i + 1) * win; j++) s += a[j] * a[j];
+    const db = 20 * Math.log10(Math.sqrt(s / win) + 1e-12);
+    if (db > thDb) { if (first < 0) first = i; last = i; }
+  }
+  if (first < 0) return new Float32Array(0);
+  const keep = Math.floor(sr * keepMs / 1000);
+  return a.slice(Math.max(0, first * win - keep), Math.min(a.length, (last + 1) * win + keep));
+}
+function fadeEdges(a, sr = SR, ms = 12) {
+  const n = Math.min(Math.floor(a.length / 2), Math.floor(sr * ms / 1000));
+  for (let i = 0; i < n; i++) { const g = i / n; a[i] *= g; a[a.length - 1 - i] *= g; }
+  return a;
+}
+function stitch(pieces, sr = SR) {
+  const parts = [], marks = []; let t = 0;
+  for (const { audio, pause } of pieces) {
+    const a = fadeEdges(trimSilence(audio, sr), sr);
+    marks.push([t / sr, (t + a.length) / sr]); parts.push(a); t += a.length;
+    if (pause > 0) { const z = new Float32Array(Math.round(sr * pause)); parts.push(z); t += z.length; }
+  }
+  const out = new Float32Array(t); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  let peak = 0; for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+  if (peak > 0.95 || (peak > 0 && peak < 0.5)) { const g = 0.95 / peak; for (let i = 0; i < out.length; i++) out[i] *= g; }
+  return { audio: out, marks };
+}
+function floatToInt16(a) {
+  const o = new Int16Array(a.length);
+  for (let i = 0; i < a.length; i++) o[i] = Math.max(-1, Math.min(1, a[i])) * 32767;
+  return o;
+}
+function encodeWav(a, sr = SR) {
+  const pcm = floatToInt16(a), buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], { type: "audio/wav" });
+}
+async function decodeToMono(arrayBuf, sr = SR, maxSec = Infinity) {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = await ctx.decodeAudioData(arrayBuf); ctx.close();
+  const dur = Math.min(src.duration, maxSec);
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dur * sr)), sr);
+  const node = off.createBufferSource(); node.buffer = src; node.connect(off.destination); node.start(0, 0, dur);
+  const out = await off.startRendering();
+  return { data: out.getChannelData(0), duration: dur, original: src.duration };
+}
+let lamePromise = null;
+function loadLame() {
+  if (window.lamejs) return Promise.resolve(window.lamejs);
+  return (lamePromise ||= new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "vendor/lame.min.js";
+    s.onload = () => (window.lamejs ? res(window.lamejs) : rej(new Error("lamejs"))); s.onerror = rej;
+    document.head.appendChild(s);
+  }));
+}
+async function wavToMp3(wavBlob) {
+  const lame = await loadLame();
+  const buf = await wavBlob.arrayBuffer(), dv = new DataView(buf), sr = dv.getUint32(24, true);
+  const pcm = new Int16Array(buf, 44), enc = new lame.Mp3Encoder(1, sr, 128), out = [];
+  for (let i = 0; i < pcm.length; i += 1152) { const b = enc.encodeBuffer(pcm.subarray(i, i + 1152)); if (b.length) out.push(new Uint8Array(b)); }
+  const e = enc.flush(); if (e.length) out.push(new Uint8Array(e));
+  return new Blob(out, { type: "audio/mpeg" });
+}
+
+/* =====================================================================
+   3) ELEVENLABS CLIENT (browser theke sorasori)
+   ===================================================================== */
+const EL = {
+  base: "https://api.elevenlabs.io/v1",
+  key: () => LS.get("api_key", ""),
+  model: () => LS.get("model", "eleven_v4"),
+  flags: { noCtx: false, noLang: false, noSpeed: false, mp3Only: false },
+  async req(path, opts = {}) {
+    const key = EL.key(); if (!key) throw new Error("আগে সেটিংসে ElevenLabs API key দিন");
+    let r;
+    try { r = await fetch(EL.base + path, { ...opts, headers: { "xi-api-key": key, ...(opts.headers || {}) } }); }
+    catch { throw new Error("ইন্টারনেট সংযোগ পরীক্ষা করুন"); }
+    if (!r.ok) {
+      let msg = ""; try { const j = await r.json(); msg = j.detail?.message || j.detail?.status || JSON.stringify(j.detail || j); } catch {}
+      const e = new Error(r.status === 401 ? "API key ভুল বা মেয়াদোত্তীর্ণ" : `ElevenLabs (${r.status}): ${msg.slice(0, 200)}`);
+      e.status = r.status; e.raw = msg.toLowerCase(); throw e;
+    }
+    return r;
+  },
+  async subscription() { return (await EL.req("/user/subscription")).json(); },
+  async listVoices() { return (await (await EL.req("/voices")).json()).voices || []; },
+  async clone(name, wavBlob, denoise) {
+    const fd = new FormData();
+    fd.append("name", name); fd.append("description", "Sakib AI Studio clone");
+    fd.append("remove_background_noise", denoise ? "true" : "false");
+    fd.append("files", wavBlob, "sample.wav");
+    return (await (await EL.req("/voices/add", { method: "POST", body: fd })).json()).voice_id;
+  },
+  async remove(id) { try { await EL.req(`/voices/${id}`, { method: "DELETE" }); } catch {} },
+  async tts(voiceId, text, prev, next, s) {
+    const body = {
+      text, model_id: EL.model(),
+      voice_settings: { stability: s.stability, similarity_boost: s.similarity, style: s.style, use_speaker_boost: true, speed: s.speed },
+    };
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const b = structuredClone(body);
+      if (!EL.flags.noLang) b.language_code = "bn";
+      if (!EL.flags.noCtx) { if (prev) b.previous_text = prev.slice(-300); if (next) b.next_text = next.slice(0, 300); }
+      if (EL.flags.noSpeed) delete b.voice_settings.speed;
+      const fmtQ = EL.flags.mp3Only ? "mp3_44100_128" : "pcm_24000";
+      try {
+        const r = await EL.req(`/text-to-speech/${voiceId}?output_format=${fmtQ}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b),
+        });
+        const buf = await r.arrayBuffer();
+        if (fmtQ.startsWith("pcm")) {
+          const i16 = new Int16Array(buf, 0, Math.floor(buf.byteLength / 2)), f = new Float32Array(i16.length);
+          for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 32768;
+          return f;
+        }
+        return (await decodeToMono(buf)).data;
+      } catch (e) {
+        if (![400, 403, 422].includes(e.status)) throw e;
+        const m = e.raw || "";
+        if ((m.includes("previous_text") || m.includes("next_text")) && !EL.flags.noCtx) { EL.flags.noCtx = true; continue; }
+        if (m.includes("language") && !EL.flags.noLang) { EL.flags.noLang = true; continue; }
+        if (m.includes("speed") && !EL.flags.noSpeed) { EL.flags.noSpeed = true; continue; }
+        if ((m.includes("output_format") || m.includes("pcm") || m.includes("tier")) && !EL.flags.mp3Only) { EL.flags.mp3Only = true; continue; }
+        throw e;
+      }
+    }
+    throw new Error("TTS ব্যর্থ হয়েছে");
+  },
+};
+
+/* =====================================================================
+   3b) FREE ENGINE CLIENT (Sakib Free Engine — IndicF5, unlimited)
+   ===================================================================== */
+const FREE = {
+  url: () => (LS.get("server_url", "") || "").replace(/\/+$/, ""),
+  key: () => LS.get("access_key", ""),
+  async req(path, opts = {}) {
+    const base = FREE.url(); if (!base) throw new Error("সেটিংসে ফ্রি ইঞ্জিনের সার্ভার লিংক দিন");
+    const headers = { ...(opts.headers || {}) }; if (FREE.key()) headers["x-access-key"] = FREE.key();
+    let r;
+    try { r = await fetch(base + path, { ...opts, headers }); }
+    catch { const e = new Error("ফ্রি ইঞ্জিন সার্ভারে সংযোগ হচ্ছে না — Colab/PC সার্ভার চালু আছে তো?"); e.status = 0; throw e; }
+    if (!r.ok) {
+      let msg = ""; try { msg = (await r.json()).detail || ""; } catch {}
+      const e = new Error(r.status === 401 ? "Access key ভুল" : `ফ্রি ইঞ্জিন (${r.status}): ${String(msg).slice(0, 200)}`);
+      e.status = r.status; e.raw = String(msg); throw e;
+    }
+    return r;
+  },
+  async health() { return (await FREE.req("/api/health")).json(); },
+  async listVoices() { return (await FREE.req("/api/voices")).json(); },
+  async clone(name, wavBlob, id = "", refText = "") {
+    const fd = new FormData();
+    fd.append("file", wavBlob, "sample.wav"); fd.append("name", name);
+    if (id) fd.append("id", id); if (refText) fd.append("ref_text", refText);
+    return (await FREE.req("/api/voices", { method: "POST", body: fd })).json();
+  },
+  async patch(id, data) {
+    return (await FREE.req(`/api/voices/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })).json();
+  },
+  async remove(id) { try { await FREE.req(`/api/voices/${id}`, { method: "DELETE" }); } catch {} },
+  async tts(voice, text, speed = 1) {
+    const call = async () => {
+      const r = await FREE.req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice_id: voice.id, text, speed }) });
+      const buf = await r.arrayBuffer(), i16 = new Int16Array(buf, 0, Math.floor(buf.byteLength / 2)), f = new Float32Array(i16.length);
+      for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 32768;
+      return f;
+    };
+    try { return await call(); }
+    catch (e) {
+      // Colab notun session hole voice harie jay -> browser e rakha sample theke abar register kori
+      if (e.status !== 404 || !e.raw.includes("voice_not_found")) throw e;
+      const blob = await DB.get("samples", voice.id).catch(() => null);
+      if (!blob) throw new Error("সার্ভারে এই ভয়েস নেই, আর ব্রাউজারেও নমুনা নেই — ভয়েসটি আবার ক্লোন করুন");
+      await FREE.clone(voice.name, blob, voice.id, voice.refText || "");
+      return await call();
+    }
+  },
+};
+const engine = () => LS.get("engine", "free");
+const engineReady = (eng = engine()) => (eng === "free" ? !!FREE.url() : !!EL.key());
+
+/* =====================================================================
+   4) STORAGE — IndexedDB (audio history + voice samples)
+   ===================================================================== */
+const DB = {
+  db: null,
+  open() {
+    return (this._p ||= new Promise((res, rej) => {
+      const r = indexedDB.open("sakib-ai-studio", 1);
+      r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("history", { keyPath: "id" }); d.createObjectStore("samples"); };
+      r.onsuccess = () => { this.db = r.result; res(this.db); }; r.onerror = () => rej(r.error);
+    }));
+  },
+  async tx(store, mode, fn) {
+    const d = await this.open();
+    return new Promise((res, rej) => { const t = d.transaction(store, mode), s = t.objectStore(store), q = fn(s); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); });
+  },
+  put: (store, val, key) => DB.tx(store, "readwrite", (s) => s.put(val, key)),
+  get: (store, key) => DB.tx(store, "readonly", (s) => s.get(key)),
+  del: (store, key) => DB.tx(store, "readwrite", (s) => s.delete(key)),
+  all: (store) => DB.tx(store, "readonly", (s) => s.getAll()),
+};
+
+/* =====================================================================
+   5) UI
+   ===================================================================== */
+const state = {
+  voices: LS.get("voices", []).map((v) => ({ engine: "elevenlabs", ...v })), selected: LS.get("voice", null),
+  mode: "auto", pace: "normal", custom: {}, settings: { stability: 0.5, similarity: 0.85, style: 0, speed: 1 },
+  sample: null, output: null, busy: false,
+};
+function toast(msg, err = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => (t.className = "toast"), 4200);
+}
+function openModal(id) { $(id).hidden = false; }
+function closeModal(el) { el.closest(".modal").hidden = true; if (el.closest("#cloneModal")) stopRec(true); }
+$$("[data-close]").forEach((b) => b.addEventListener("click", () => closeModal(b)));
+$$(".modal").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) closeModal(m.firstElementChild); }));
+addEventListener("keydown", (e) => { if (e.key === "Escape") $$(".modal:not([hidden])").forEach((m) => closeModal(m.firstElementChild)); });
+
+/* ---------- status / settings ---------- */
+let healthTimer = null;
+async function refreshStatus() {
+  const box = $("#engineStatus"); clearTimeout(healthTimer);
+  $("#settingsNote").hidden = engine() !== "free";
+  if (engine() === "free") {
+    if (!FREE.url()) { box.innerHTML = `<span class="pill warn clickable" data-settings>ফ্রি ইঞ্জিন সংযোগ করুন</span>`; return; }
+    try {
+      const h = await FREE.health();
+      if (h.status === "ready") box.innerHTML = `<span class="pill ok">♾️ ফ্রি ইঞ্জিন · আনলিমিটেড</span><span class="pill">${h.device === "cuda" ? "GPU" : "CPU"}</span>`;
+      else if (h.status === "error") box.innerHTML = `<span class="pill warn clickable" data-settings title="${esc(h.error)}">মডেল লোড হয়নি</span>`;
+      else { box.innerHTML = `<span class="pill warn">মডেল লোড হচ্ছে…</span>`; healthTimer = setTimeout(refreshStatus, 8000); }
+    } catch (e) { box.innerHTML = `<span class="pill warn clickable" data-settings>${e.status === 401 ? "Access key ভুল" : "সার্ভার অফলাইন"}</span>`; }
+    return;
+  }
+  if (!EL.key()) { box.innerHTML = `<span class="pill warn clickable" data-settings>API key দিন</span>`; return; }
+  box.innerHTML = `<span class="pill ok">ElevenLabs · ${esc(EL.model())}</span>`;
+  try {
+    const s = await EL.subscription();
+    const left = Math.max(0, (s.character_limit || 0) - (s.character_count || 0));
+    box.innerHTML = `<span class="pill ok">ElevenLabs · ${esc(EL.model())}</span><span class="pill">বাকি ${bn(left.toLocaleString("en"))} অক্ষর</span>`;
+  } catch (e) { if (e.status === 401) box.innerHTML = `<span class="pill warn clickable" data-settings>API key ভুল</span>`; }
+}
+$("#engineStatus").addEventListener("click", (e) => { if (e.target.closest("[data-settings]")) openSettings(); });
+function showEngineTab(eng) {
+  $$("#engineSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === eng));
+  $("#freeSettings").hidden = eng !== "free"; $("#elSettings").hidden = eng !== "elevenlabs";
+}
+function openSettings() {
+  $("#apiKeyInput").value = EL.key(); $("#modelSelect").value = EL.model();
+  $("#serverInput").value = FREE.url(); $("#accessInput").value = FREE.key();
+  $("#keyStatus").className = "key-status"; $("#freeStatus").className = "key-status";
+  showEngineTab(engine()); openModal("#settingsModal");
+}
+$("#engineSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  LS.set("engine", b.dataset.v); showEngineTab(b.dataset.v); refreshStatus(); renderVoices();
+});
+$("#openSettings").addEventListener("click", openSettings);
+$("#toggleKey").addEventListener("click", () => {
+  const i = $("#apiKeyInput"); i.type = i.type === "password" ? "text" : "password";
+  $("#toggleKey").textContent = i.type === "password" ? "দেখাও" : "লুকাও";
+});
+async function connectFree(url, key, quiet = false) {
+  url = (url || "").trim().replace(/\/+$/, "");
+  if (url && !/^https?:\/\//.test(url)) url = "https://" + url;
+  LS.set("server_url", url); LS.set("access_key", (key || "").trim()); LS.set("engine", "free");
+  const st = $("#freeStatus");
+  if (!url) { st.className = "key-status err"; st.textContent = "সার্ভার লিংক খালি"; return false; }
+  try {
+    const h = await FREE.health();
+    if (h.auth && !FREE.key()) throw Object.assign(new Error("এই সার্ভারে Access key লাগবে"), { status: 401 });
+    if (h.auth) await FREE.listVoices(); // key thik ache kina
+    st.className = "key-status ok";
+    st.textContent = h.status === "ready" ? `✓ সংযুক্ত — ${h.device === "cuda" ? "GPU" : "CPU"}, কোনো লিমিট নেই` : "✓ সংযুক্ত — মডেল লোড হচ্ছে, ১–৩ মিনিট অপেক্ষা করুন";
+    if (!quiet) toast("ফ্রি ইঞ্জিন সংযুক্ত ♾️");
+    return true;
+  } catch (e) { st.className = "key-status err"; st.textContent = "✕ " + e.message; if (quiet) toast(e.message, true); return false; }
+  finally { refreshStatus(); renderVoices(); }
+}
+$("#saveFree").addEventListener("click", async () => {
+  const btn = $("#saveFree"); btn.classList.add("loading");
+  const ok = await connectFree($("#serverInput").value, $("#accessInput").value);
+  btn.classList.remove("loading");
+  if (ok) setTimeout(() => ($("#settingsModal").hidden = true), 1200);
+});
+$("#saveKey").addEventListener("click", async () => {
+  const key = $("#apiKeyInput").value.trim(), btn = $("#saveKey"), st = $("#keyStatus");
+  if (!key) { st.className = "key-status err"; st.textContent = "API key খালি"; return; }
+  LS.set("api_key", key); LS.set("model", $("#modelSelect").value); LS.set("engine", "elevenlabs");
+  Object.keys(EL.flags).forEach((k) => (EL.flags[k] = false));
+  btn.classList.add("loading");
+  try {
+    const s = await EL.subscription();
+    const left = Math.max(0, (s.character_limit || 0) - (s.character_count || 0));
+    st.className = "key-status ok"; st.textContent = `✓ সংযুক্ত — প্ল্যান: ${s.tier || "—"}, এই মাসে বাকি ${bn(left.toLocaleString("en"))} অক্ষর`;
+    setTimeout(() => ($("#settingsModal").hidden = true), 1200);
+  } catch (e) {
+    st.className = "key-status err";
+    st.textContent = e.status === 401 ? "✕ Key কাজ করছে না — আবার কপি করে দেখুন" : `সেভ হয়েছে, কিন্তু যাচাই করা যায়নি: ${e.message}`;
+  } finally { btn.classList.remove("loading"); refreshStatus(); renderVoices(); }
+});
+$("#clearKey").addEventListener("click", () => {
+  LS.del("api_key"); $("#apiKeyInput").value = ""; $("#keyStatus").className = "key-status"; refreshStatus(); toast("API key মুছে ফেলা হয়েছে");
+});
+
+/* ---------- voices ---------- */
+function saveVoices() { LS.set("voices", state.voices); LS.set("voice", state.selected); }
+function renderVoices() {
+  if (!state.voices.find((v) => v.id === state.selected)) state.selected = state.voices[0]?.id || null;
+  $("#voiceEmpty").hidden = state.voices.length > 0;
+  $("#voiceList").innerHTML = state.voices.map((v) => `
+    <li class="voice ${v.id === state.selected ? "sel" : ""}" data-id="${esc(v.id)}">
+      <div class="avatar">${esc((v.name.trim()[0] || "S").toUpperCase())}</div>
+      <div class="voice-meta">
+        <div class="voice-name">${esc(v.name)}</div>
+        <div class="voice-sub">${(v.engine || "elevenlabs") === "free" ? "♾️ ফ্রি" : "ElevenLabs"} · ${v.duration ? `${bn(v.duration)} সে নমুনা` : "অ্যাকাউন্ট থেকে"}</div>
+      </div>
+      ${v.engine === "free" ? `<button class="icon-btn" data-act="edit" title="রেকর্ডিংয়ের লেখা ঠিক করুন">✎</button>` : ""}
+      ${v.duration ? `<button class="icon-btn" data-act="play" title="নমুনা শুনুন">▶</button>` : ""}
+      <button class="icon-btn danger" data-act="del" title="মুছুন">🗑</button>
+    </li>`).join("");
+  const v = state.voices.find((x) => x.id === state.selected);
+  $("#selectedVoice").innerHTML = v ? `ভয়েস: <b>${esc(v.name)}</b>` : "কোনো ভয়েস সিলেক্ট করা হয়নি";
+  saveVoices();
+}
+const samplePlayer = new Audio();
+$("#voiceList").addEventListener("click", async (e) => {
+  const li = e.target.closest(".voice"); if (!li) return;
+  const id = li.dataset.id, act = e.target.closest("[data-act]")?.dataset.act;
+  if (act === "play") {
+    const blob = await DB.get("samples", id).catch(() => null);
+    if (blob) { samplePlayer.src = URL.createObjectURL(blob); samplePlayer.play(); } else toast("নমুনা পাওয়া যায়নি", true);
+    return;
+  }
+  const voice = state.voices.find((v) => v.id === id);
+  if (act === "edit") {
+    const t = prompt("রেকর্ডিংয়ের প্রথম অংশে (≈১২ সে) আপনি হুবহু যা বলেছেন সেটা লিখুন।\nএটা যত সঠিক হবে, ক্লোন তত ভালো হবে:", voice.refText || "");
+    if (t === null || !t.trim()) return;
+    voice.refText = t.trim(); saveVoices();
+    try { await FREE.patch(id, { ref_text: voice.refText }); toast("লেখা আপডেট হয়েছে"); }
+    catch (e) { toast(e.status === 404 ? "সেভ হয়েছে — পরের বার সার্ভারে যাবে" : e.message, e.status !== 404); }
+    return;
+  }
+  if (act === "del") {
+    const isFree = voice?.engine === "free";
+    const remote = confirm(`${isFree ? "ফ্রি ইঞ্জিন সার্ভার" : "ElevenLabs অ্যাকাউন্ট"} থেকেও এই ভয়েস মুছে ফেলবেন?\n\nOK = সব জায়গা থেকে মুছুন\nCancel = শুধু এই তালিকা থেকে সরান`);
+    if (remote) await (isFree ? FREE.remove(id) : EL.remove(id));
+    state.voices = state.voices.filter((v) => v.id !== id); DB.del("samples", id).catch(() => {});
+    renderVoices(); toast("ভয়েস সরানো হয়েছে"); return;
+  }
+  state.selected = id; renderVoices();
+});
+$("#syncVoices").addEventListener("click", async () => {
+  try {
+    let added = 0;
+    if (engine() === "free") {
+      for (const v of await FREE.listVoices())
+        if (!state.voices.find((x) => x.id === v.id)) { state.voices.push({ id: v.id, name: v.name, engine: "free", refText: v.ref_text, created: Date.now() }); added++; }
+    } else {
+      const mine = (await EL.listVoices()).filter((v) => ["cloned", "professional", "generated"].includes(v.category));
+      for (const v of mine) if (!state.voices.find((x) => x.id === v.voice_id)) { state.voices.push({ id: v.voice_id, name: v.name, engine: "elevenlabs", created: Date.now() }); added++; }
+    }
+    renderVoices(); toast(added ? `${bn(added)}টি ভয়েস যোগ হয়েছে` : "নতুন কোনো ভয়েস পাওয়া যায়নি");
+  } catch (e) { toast(e.message, true); if (!engineReady()) openSettings(); }
+});
+
+/* ---------- history ---------- */
+const urls = new Map();
+const blobUrl = (key, blob) => { if (!urls.has(key)) urls.set(key, URL.createObjectURL(blob)); return urls.get(key); };
+async function loadHistory() {
+  const items = (await DB.all("history").catch(() => [])).sort((a, b) => b.created - a.created);
+  $("#historyList").innerHTML = items.length ? items.slice(0, 15).map((x) => `
+    <li data-id="${x.id}">
+      <div style="min-width:0"><div class="h-title">${esc(x.title)}</div>
+      <div class="h-sub">${esc(x.voice)} · ${fmt(x.duration)}</div></div>
+      <button class="icon-btn danger" data-del="${x.id}" title="মুছুন">✕</button>
+    </li>`).join("") : `<li class="muted small" style="cursor:default">এখনো কিছু তৈরি হয়নি</li>`;
+  $("#historyList").onclick = async (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) { e.stopPropagation(); await DB.del("history", del.dataset.del); return loadHistory(); }
+    const li = e.target.closest("li[data-id]"); if (!li) return;
+    const item = items.find((x) => x.id === li.dataset.id); if (item) showOutput(item, false);
+  };
+  // purono gulo muche fela (30 tar beshi rakhbo na)
+  for (const old of items.slice(30)) DB.del("history", old.id);
+}
+
+/* ---------- editor ---------- */
+const ta = $("#textInput");
+function updateCount() {
+  const n = ta.value.length;
+  $("#charCount").textContent = `${bn(n)} / ${bn(MAX_TEXT)}`;
+  $("#charCount").style.color = n > MAX_TEXT ? "var(--red)" : "";
+}
+$$("[data-insert]").forEach((b) => b.addEventListener("click", () => {
+  const ins = b.dataset.insert, pad = ins.startsWith("[") ? ` ${ins} ` : ins;
+  ta.setRangeText(pad, ta.selectionStart, ta.selectionEnd, "end"); ta.focus(); onText();
+}));
+let tmr;
+function onText() { updateCount(); clearTimeout(tmr); tmr = setTimeout(analyze, 200); LS.set("text", ta.value); }
+ta.addEventListener("input", onText);
+const opts = () => ({ mode: state.mode, pace: state.pace, splitCommas: $("#splitCommas").checked, custom: state.custom });
+function badge(p) {
+  if (!p) return "";
+  return `<span class="pz ${p >= 1 ? "lg" : p < 0.35 ? "sm" : ""}" title="বিরতি">${bn(p.toFixed(p < 1 ? 2 : 1))} সে</span>`;
+}
+function chunksHTML(chunks) {
+  return chunks.map((c, i) => `<span class="seg-text" data-i="${i}">${esc(c.text)}</span>${badge(c.pause)}${(c.reason || "").includes("paragraph") ? `<span class="pz-break"></span>` : ""}`).join("");
+}
+function analyze() {
+  if (!ta.value.trim()) { $("#pauseMap").innerHTML = `<span class="muted">লেখা দিলে এখানে দেখাবে কোথায় কতক্ষণ থামবে।</span>`; $("#mapStats").textContent = ""; return; }
+  const ch = buildChunks(ta.value.slice(0, MAX_TEXT), opts());
+  const total = ch.reduce((s, c) => s + c.pause, 0);
+  $("#pauseMap").innerHTML = chunksHTML(ch);
+  $("#mapStats").textContent = `· ${bn(ch.length)} অংশ · মোট বিরতি ${bn(total.toFixed(1))} সে`;
+}
+
+/* ---------- controls ---------- */
+function seg(id, key) {
+  $(id).addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    $$(`${id} button`).forEach((x) => x.classList.toggle("on", x === b));
+    state[key] = b.dataset.v;
+    if (key === "mode") { $("#autoBox").hidden = state.mode !== "auto"; $("#customBox").hidden = state.mode !== "custom"; }
+    analyze();
+  });
+}
+seg("#modeSeg", "mode"); seg("#paceSeg", "pace");
+$("#splitCommas").addEventListener("change", analyze);
+$$("#customBox .slider-row").forEach((row) => {
+  const inp = $("input", row), out = $("output", row), k = row.dataset.k;
+  state.custom[k] = +inp.value;
+  inp.addEventListener("input", () => { out.textContent = `${inp.value}s`; state.custom[k] = +inp.value; analyze(); });
+});
+$$(".slider-row.v").forEach((row) => {
+  const inp = $("input", row), out = $("output", row), k = row.dataset.s;
+  inp.addEventListener("input", () => { out.textContent = (+inp.value).toFixed(2); state.settings[k] = +inp.value; });
+});
+
+/* ---------- generate ---------- */
+$("#generateBtn").addEventListener("click", async () => {
+  if (state.busy) return;
+  const voice = state.voices.find((v) => v.id === state.selected);
+  if (!voice) { toast("আগে একটি ভয়েস ক্লোন/সিলেক্ট করুন", true); return openClone(); }
+  const veng = voice.engine || "elevenlabs";
+  if (!engineReady(veng)) { toast(veng === "free" ? "সেটিংসে ফ্রি ইঞ্জিনের সার্ভার লিংক দিন" : "সেটিংসে ElevenLabs API key দিন", true); LS.set("engine", veng); return openSettings(); }
+  const text = ta.value.trim();
+  if (!text) return toast("বাংলা লেখা দিন", true);
+  if (text.length > MAX_TEXT) return toast(`সর্বোচ্চ ${bn(MAX_TEXT)} অক্ষর`, true);
+  const chunks = buildChunks(text, { ...opts(), maxChunk: veng === "free" ? 150 : MAX_CHUNK });
+  if (!chunks.length) return toast("পড়ার মতো কোনো লেখা নেই", true);
+
+  const btn = $("#generateBtn"), label = $(".btn-text", btn);
+  state.busy = true; btn.classList.add("loading"); $("#genProgress").hidden = false; $("#genFill").style.width = "0%";
+  const t0 = performance.now();
+  try {
+    const pieces = [];
+    for (let i = 0; i < chunks.length; i++) {
+      label.textContent = `তৈরি হচ্ছে ${bn(i + 1)}/${bn(chunks.length)}`;
+      const prev = chunks.slice(Math.max(0, i - 2), i).map((c) => c.text).join(" ");
+      const next = chunks.slice(i + 1, i + 3).map((c) => c.text).join(" ");
+      let audio;
+      try { audio = veng === "free" ? await FREE.tts(voice, chunks[i].text, state.settings.speed) : await EL.tts(voice.id, chunks[i].text, prev, next, state.settings); }
+      catch (e) { throw new Error(`অংশ ${bn(i + 1)}: ${e.message}`); }
+      pieces.push({ audio, pause: chunks[i].pause });
+      $("#genFill").style.width = `${((i + 1) / chunks.length) * 100}%`;
+    }
+    label.textContent = "জোড়া লাগানো হচ্ছে…";
+    const { audio, marks } = stitch(pieces);
+    const item = {
+      id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      title: $("#titleInput").value.trim() || text.replace(/\s+/g, " ").slice(0, 48),
+      voice: voice.name, duration: audio.length / SR, created: Date.now(),
+      segments: chunks.map((c, i) => ({ text: c.text, start: marks[i][0], end: marks[i][1], pause: c.pause, reason: c.reason })),
+      wav: encodeWav(audio),
+    };
+    await DB.put("history", item).catch(() => {});
+    showOutput(item, true); loadHistory(); refreshStatus();
+    toast(`তৈরি হয়েছে — ${fmt(item.duration)} মিনিটের অডিও (${bn(((performance.now() - t0) / 1000).toFixed(1))} সে লেগেছে)`);
+  } catch (e) { toast(e.message, true); }
+  finally {
+    state.busy = false; btn.classList.remove("loading"); label.textContent = "অডিও তৈরি করুন";
+    setTimeout(() => ($("#genProgress").hidden = true), 600);
+  }
+});
+
+/* ---------- output player ---------- */
+const audioEl = $("#audio"), canvas = $("#waveCanvas");
+let peaks = [];
+const safeName = (s) => (s.replace(/[^ঀ-৿A-Za-z0-9 _-]/g, "").trim().slice(0, 40) || "audio").replace(/\s+/g, "-");
+async function showOutput(item, autoplay) {
+  state.output = item;
+  $("#outputPanel").hidden = false; $("#outTitle").textContent = item.title;
+  const url = blobUrl(item.id, item.wav);
+  audioEl.src = url;
+  $("#dlWav").href = url; $("#dlWav").download = `SakibAI-${safeName(item.title)}.wav`;
+  $("#transcript").innerHTML = chunksHTML(item.segments);
+  $("#outputPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  peaks = [];
+  try {
+    const { data } = await decodeToMono(await item.wav.arrayBuffer(), 8000);
+    const N = 220, step = Math.max(1, Math.floor(data.length / N));
+    for (let i = 0; i < N; i++) { let m = 0; for (let j = i * step; j < (i + 1) * step && j < data.length; j++) m = Math.max(m, Math.abs(data[j])); peaks.push(m); }
+    const mx = Math.max(...peaks, 0.01); peaks = peaks.map((p) => p / mx);
+  } catch {}
+  drawWave();
+  if (autoplay) audioEl.play().catch(() => {});
+}
+$("#dlMp3").addEventListener("click", async () => {
+  const it = state.output; if (!it) return;
+  const b = $("#dlMp3"), old = b.textContent; b.textContent = "…";
+  try {
+    const mp3 = await wavToMp3(it.wav), a = document.createElement("a");
+    a.href = URL.createObjectURL(mp3); a.download = `SakibAI-${safeName(it.title)}.mp3`; a.click();
+  } catch { toast("MP3 তৈরি করা যায়নি — WAV ডাউনলোড করুন", true); }
+  finally { b.textContent = old; }
+});
+function drawWave() {
+  const dpr = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w) return;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const c = canvas.getContext("2d"); c.scale(dpr, dpr); c.clearRect(0, 0, w, h);
+  const prog = audioEl.duration ? audioEl.currentTime / audioEl.duration : 0, bw = w / (peaks.length || 1);
+  peaks.forEach((p, i) => {
+    const bh = Math.max(2, p * (h - 6));
+    c.fillStyle = i / peaks.length < prog ? "#0e4d3a" : "#d9d2c2";
+    c.beginPath(); (c.roundRect ? c.roundRect(i * bw + 1, (h - bh) / 2, Math.max(1.5, bw - 2), bh, 2) : c.rect(i * bw + 1, (h - bh) / 2, Math.max(1.5, bw - 2), bh)); c.fill();
+  });
+}
+function tick() {
+  $("#timeLabel").textContent = `${fmt(audioEl.currentTime)} / ${fmt(audioEl.duration)}`;
+  drawWave();
+  const t = audioEl.currentTime, segs = state.output?.segments || [];
+  $$("#transcript .seg-text").forEach((el) => {
+    const s = segs[+el.dataset.i]; if (!s) return;
+    const end = s.end + s.pause * 0.3;
+    el.classList.toggle("active", t >= s.start && t < end); el.classList.toggle("done", t >= end);
+  });
+  if (!audioEl.paused) requestAnimationFrame(tick);
+}
+$("#playBtn").addEventListener("click", () => (audioEl.paused ? audioEl.play() : audioEl.pause()));
+audioEl.addEventListener("play", () => { $("#playBtn").classList.add("playing"); tick(); });
+audioEl.addEventListener("pause", () => $("#playBtn").classList.remove("playing"));
+audioEl.addEventListener("ended", () => { $("#playBtn").classList.remove("playing"); tick(); });
+audioEl.addEventListener("loadedmetadata", tick);
+$(".wave-wrap").addEventListener("click", (e) => {
+  if (!audioEl.duration) return; const r = e.currentTarget.getBoundingClientRect();
+  audioEl.currentTime = ((e.clientX - r.left) / r.width) * audioEl.duration; tick();
+});
+$("#transcript").addEventListener("click", (e) => {
+  const el = e.target.closest(".seg-text"); if (!el || !state.output) return;
+  audioEl.currentTime = state.output.segments[+el.dataset.i].start; audioEl.play();
+});
+addEventListener("resize", drawWave);
+
+/* ---------- clone modal ---------- */
+function openClone() {
+  if (!engineReady()) { toast(engine() === "free" ? "আগে সেটিংসে ফ্রি ইঞ্জিন সংযোগ করুন" : "আগে সেটিংসে ElevenLabs API key দিন", true); return openSettings(); }
+  $("#cloneEngine").textContent = engine() === "free" ? "♾️ ফ্রি ইঞ্জিনে ক্লোন হবে" : "ElevenLabs-এ ক্লোন হবে";
+  $("#denoiseRow").hidden = engine() === "free";
+  state.sample = null; $("#samplePreview").hidden = true; $("#consent").checked = false;
+  $("#ringFg").style.strokeDashoffset = 339.3; $("#recTime").textContent = "0:00 / 0:30";
+  $("#recHint").textContent = "লাল বাটনে চাপ দিয়ে শুরু করুন"; validate(); openModal("#cloneModal");
+}
+$("#openClone").addEventListener("click", openClone);
+$("#emptyClone").addEventListener("click", openClone);
+$("#srcSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  $$("#srcSeg button").forEach((x) => x.classList.toggle("on", x === b));
+  $("#recordBox").hidden = b.dataset.v !== "record"; $("#uploadBox").hidden = b.dataset.v !== "upload";
+});
+["#consent", "#voiceName"].forEach((s) => $(s).addEventListener("input", validate));
+function validate() { $("#saveVoiceBtn").disabled = !(state.sample && $("#consent").checked); }
+
+async function setSample(blob) {
+  try {
+    const r = await decodeToMono(await blob.arrayBuffer(), SR, 40);
+    let peak = 0; for (const v of r.data) peak = Math.max(peak, Math.abs(v));
+    const g = peak > 0 ? Math.min(4, 0.9 / peak) : 1; for (let i = 0; i < r.data.length; i++) r.data[i] *= g;
+    state.sample = { blob: encodeWav(r.data), duration: +r.duration.toFixed(1) };
+    $("#sampleAudio").src = URL.createObjectURL(state.sample.blob); $("#samplePreview").hidden = false;
+    const b = $("#sampleDur"); b.textContent = `${bn(r.duration.toFixed(1))} সে`; b.className = "badge" + (r.duration < 10 ? " warn" : "");
+    if (r.duration < 5) { state.sample = null; toast("কমপক্ষে ৫ সেকেন্ড লাগবে (৩০ সে সবচেয়ে ভালো)", true); }
+    else if (r.duration < 10) toast("১০ সেকেন্ডের কম — ভালো ক্লোনের জন্য ২০–৩০ সে দিন", true);
+    else if (r.original > 40) toast("প্রথম ৪০ সেকেন্ড নেওয়া হয়েছে");
+    validate();
+  } catch { toast("এই অডিও ফাইল পড়া গেল না", true); }
+}
+const drop = $("#drop");
+$("#fileInput").addEventListener("change", (e) => e.target.files[0] && setSample(e.target.files[0]));
+["dragover", "dragenter"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove("over")));
+drop.addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) setSample(f); });
+
+let rec = null, recStream = null, recChunks = [], recStart = 0, recRaf = 0, analyser = null, recCtx = null;
+const REC_MAX = 30;
+$("#recBtn").addEventListener("click", () => (rec ? stopRec() : startRec()));
+async function startRec() {
+  if (!navigator.mediaDevices?.getUserMedia) return toast("এই ব্রাউজারে রেকর্ড করা যাচ্ছে না (HTTPS লাগবে)", true);
+  try { recStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }); }
+  catch { return toast("মাইক্রোফোনের অনুমতি দিন", true); }
+  recChunks = []; rec = new MediaRecorder(recStream); const r = rec;
+  r.ondataavailable = (e) => e.data.size && recChunks.push(e.data);
+  r.onstop = () => { if (!r._cancel) setSample(new Blob(recChunks, { type: r.mimeType })); };
+  r.start(250); recStart = performance.now();
+  recCtx = new (window.AudioContext || window.webkitAudioContext)(); analyser = recCtx.createAnalyser(); analyser.fftSize = 1024;
+  recCtx.createMediaStreamSource(recStream).connect(analyser);
+  $("#recBtn").classList.add("recording"); $("#recHint").textContent = "পড়তে থাকুন… আবার চাপলে থামবে";
+  recRaf = requestAnimationFrame(recLoop);
+}
+function recLoop() {
+  const t = (performance.now() - recStart) / 1000;
+  $("#recTime").textContent = `${fmt(t)} / 0:30`;
+  $("#ringFg").style.strokeDashoffset = 339.3 * (1 - Math.min(1, t / REC_MAX));
+  const cv = $("#liveWave"), c = cv.getContext("2d"), d = new Uint8Array(analyser.fftSize);
+  analyser.getByteTimeDomainData(d);
+  c.clearRect(0, 0, cv.width, cv.height); c.strokeStyle = "#d9482b"; c.lineWidth = 2; c.beginPath();
+  for (let i = 0; i < d.length; i++) { const x = (i / d.length) * cv.width, y = (d[i] / 255) * cv.height; i ? c.lineTo(x, y) : c.moveTo(x, y); }
+  c.stroke();
+  if (t >= REC_MAX) return stopRec();
+  recRaf = requestAnimationFrame(recLoop);
+}
+function stopRec(cancel = false) {
+  cancelAnimationFrame(recRaf);
+  if (!rec) return;
+  rec._cancel = cancel; if (rec.state !== "inactive") rec.stop(); rec = null;
+  recStream?.getTracks().forEach((t) => t.stop()); recCtx?.close(); recCtx = null;
+  $("#recBtn").classList.remove("recording");
+  $("#recHint").textContent = cancel ? "লাল বাটনে চাপ দিয়ে শুরু করুন" : "রেকর্ডিং শেষ — নিচে শুনে দেখুন, ভালো না হলে আবার রেকর্ড করুন";
+}
+$("#saveVoiceBtn").addEventListener("click", async () => {
+  const btn = $("#saveVoiceBtn"), label = $(".btn-text", btn);
+  btn.classList.add("loading"); label.textContent = "ক্লোন হচ্ছে…";
+  const name = $("#voiceName").value.trim() || "আমার কণ্ঠ";
+  try {
+    let voice;
+    if (engine() === "free") {
+      label.textContent = "ক্লোন হচ্ছে (প্রথমবার ১–২ মিনিট)…";
+      const id = `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      const meta = await FREE.clone(name, state.sample.blob, id);
+      voice = { id: meta.id, name, engine: "free", refText: meta.ref_text, duration: state.sample.duration, created: Date.now() };
+      setTimeout(() => toast(`শোনা গেছে: “${meta.ref_text.slice(0, 60)}…” — ভুল হলে ✎ চেপে ঠিক করুন`), 2500);
+    } else {
+      const id = await EL.clone(name, state.sample.blob, $("#denoise").checked);
+      voice = { id, name, engine: "elevenlabs", duration: state.sample.duration, created: Date.now() };
+    }
+    await DB.put("samples", state.sample.blob, voice.id).catch(() => {});
+    const id = voice.id;
+    state.voices.unshift(voice);
+    state.selected = id; renderVoices();
+    $("#cloneModal").hidden = true; toast(`"${name}" ভয়েস তৈরি হয়েছে 🎉`);
+  } catch (e) { toast(e.message, true); }
+  finally { btn.classList.remove("loading"); label.textContent = "ভয়েস ক্লোন করুন"; }
+});
+
+/* ---------- init ---------- */
+$("#year").textContent = bn(new Date().getFullYear());
+ta.value = LS.get("text", "");
+renderVoices(); updateCount(); analyze(); loadHistory(); refreshStatus();
+(async () => {
+  // Colab notebook er link: https://.../#server=https://xxx.trycloudflare.com&key=abcd
+  const hp = new URLSearchParams(location.hash.slice(1));
+  if (hp.get("server")) {
+    history.replaceState(null, "", location.pathname + location.search);
+    await connectFree(hp.get("server"), hp.get("key") || "", true);
+    toast("ফ্রি ইঞ্জিন সংযুক্ত ♾️ — এখন আনলিমিটেড ভয়েস বানান");
+  } else if (!engineReady()) setTimeout(openSettings, 400);
+})();

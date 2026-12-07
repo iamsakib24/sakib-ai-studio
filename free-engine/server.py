@@ -1,0 +1,364 @@
+"""
+Sakib AI Studio — Free Engine (unlimited)
+=========================================
+Open-source IndicF5 (AI4Bharat, MIT) diye Bangla voice clone + TTS.
+Kono character limit nei — jotokhon server cholche, joto icche audio banan.
+
+Run (PC):    python server.py            -> http://localhost:8000
+Run (Colab): notebook ta use korun (free GPU + public link)
+
+Env:
+  ACCESS_KEY     (optional) set korle shudhu ei key dile kaj korbe
+  HF_TOKEN       Hugging Face token (model download er jonno; ba `huggingface-cli login`)
+  PORT           default 8000
+  WHISPER_MODEL  default openai/whisper-large-v3-turbo
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import threading
+import time
+import uuid
+import wave
+from pathlib import Path
+
+os.environ.setdefault("USE_TF", "0")             # TensorFlow load korar dorkar nei
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+if os.name == "nt":  # Windows e torch.compile (triton) thake na — bondho rakhi
+    os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
+
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+HERE = Path(__file__).resolve().parent
+SITE = HERE.parent                      # website files (index.html) ek dhap upore
+DATA = Path(os.getenv("DATA_DIR", HERE / "data"))
+VDIR = DATA / "voices"
+VDIR.mkdir(parents=True, exist_ok=True)
+
+SR = 24000
+MAX_REF_SEC = 12.0     # IndicF5 15s er beshi hole nije kete fele, tai amra 12s e kati
+MIN_REF_SEC = 4.0
+ACCESS_KEY = os.getenv("ACCESS_KEY", "").strip()
+MODEL_REPO = os.getenv("INDICF5_MODEL", "ai4bharat/IndicF5")
+WHISPER_REPO = os.getenv("WHISPER_MODEL", "openai/whisper-large-v3-turbo")
+
+
+# =====================================================================
+# audio helpers
+# =====================================================================
+def read_wav_bytes(raw: bytes) -> np.ndarray:
+    with wave.open(io.BytesIO(raw), "rb") as w:
+        sr, ch, sw, n = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
+        pcm = w.readframes(n)
+    if sw != 2:
+        raise ValueError("16-bit WAV lagbe")
+    a = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    if ch > 1:
+        a = a.reshape(-1, ch).mean(axis=1)
+    if sr != SR:  # simple linear resample
+        t_old = np.linspace(0, 1, a.size, endpoint=False)
+        t_new = np.linspace(0, 1, int(a.size * SR / sr), endpoint=False)
+        a = np.interp(t_new, t_old, a).astype(np.float32)
+    return a
+
+
+def write_wav(path: Path, a: np.ndarray):
+    pcm = (np.clip(a, -1, 1) * 32767).astype("<i2").tobytes()
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm)
+
+
+def frame_db(a: np.ndarray, hop: int) -> np.ndarray:
+    n = a.size // hop
+    if n == 0:
+        return np.array([-100.0])
+    f = a[: n * hop].reshape(n, hop)
+    return 20 * np.log10(np.sqrt((f ** 2).mean(axis=1)) + 1e-9)
+
+
+def pick_reference(a: np.ndarray) -> np.ndarray:
+    """30s recording theke <=12s er ekta porishkar ongsho, jeta kothar majhkhane na kete nirobotay shesh hoy.
+    Deterministic — same input e same output (voice abar register korleo transcript mile)."""
+    hop = int(SR * 0.02)
+    db = frame_db(a, hop)
+    loud = np.where(db > -40)[0]
+    if loud.size == 0:
+        raise ValueError("Recording e kono awaj pawa jayni")
+    start = max(0, loud[0] * hop - int(0.1 * SR))
+    a = a[start:]
+    db = frame_db(a, hop)
+    if a.size <= MAX_REF_SEC * SR:
+        out = a
+    else:
+        quiet = db < -38
+        best = None
+        lo, hi = int(5.0 * SR / hop), int(MAX_REF_SEC * SR / hop)
+        run = 0
+        for i in range(min(hi, quiet.size)):
+            run = run + 1 if quiet[i] else 0
+            if run >= 8 and i >= lo:          # >=160ms nirobota
+                best = i - run // 2
+        if best is None:
+            run = 0
+            for i in range(min(hi, quiet.size)):
+                run = run + 1 if quiet[i] else 0
+                if run >= 4 and i >= lo:      # >=80ms
+                    best = i - run // 2
+        cut = best * hop if best is not None else int(MAX_REF_SEC * SR)
+        out = a[:cut]
+    # shesher nirobota chhoto kora + fade
+    db2 = frame_db(out, hop)
+    loud2 = np.where(db2 > -40)[0]
+    if loud2.size:
+        out = out[: min(out.size, (loud2[-1] + 1) * hop + int(0.15 * SR))]
+    n = min(out.size // 2, int(0.02 * SR))
+    if n:
+        out = out.copy(); out[-n:] *= np.linspace(1, 0, n, dtype=np.float32)
+    peak = float(np.abs(out).max()) or 1.0
+    return (out * min(4.0, 0.9 / peak)).astype(np.float32)
+
+
+# =====================================================================
+# models (lazy load, background e preload)
+# =====================================================================
+class Models:
+    def __init__(self):
+        self.tts = None
+        self.asr = None
+        self.lock = threading.Lock()
+        self.status = "loading"
+        self.error = ""
+        self.device = "cpu"
+
+    def load_tts(self):
+        if self.tts is not None:
+            return self.tts
+        with self.lock:
+            if self.tts is None:
+                import torch
+                from transformers import AutoModel
+                self.device = "cuda" if torch.cuda.is_available() else "cpu"
+                tok = os.getenv("HF_TOKEN") or None
+                m = AutoModel.from_pretrained(MODEL_REPO, trust_remote_code=True, token=tok)
+                self.tts = m.to(self.device)
+        return self.tts
+
+    def load_asr(self):
+        if self.asr is not None:
+            return self.asr
+        import torch
+        from transformers import pipeline
+        dev = 0 if torch.cuda.is_available() else -1
+        dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+        self.asr = pipeline("automatic-speech-recognition", model=WHISPER_REPO, device=dev, torch_dtype=dtype)
+        return self.asr
+
+    def preload(self):
+        try:
+            self.load_tts()
+            self.status = "ready"
+        except Exception as e:  # noqa: BLE001
+            self.status = "error"
+            self.error = str(e)[:500]
+            print("[free-engine] model load failed:", e)
+
+    def transcribe(self, a: np.ndarray) -> str:
+        asr = self.load_asr()
+        out = asr({"raw": a, "sampling_rate": SR}, generate_kwargs={"language": "bengali", "task": "transcribe"})
+        return re.sub(r"\s+", " ", out.get("text", "")).strip()
+
+    def synth(self, text: str, ref_path: str, ref_text: str, speed: float = 1.0) -> np.ndarray:
+        m = self.load_tts()
+        with self.lock:
+            try:
+                m.config.speed = float(speed)
+            except Exception:  # noqa: BLE001
+                pass
+            audio = m(text, ref_audio_path=ref_path, ref_text=ref_text)
+        a = np.asarray(audio)
+        if a.dtype == np.int16:
+            a = a.astype(np.float32) / 32768.0
+        a = a.astype(np.float32).reshape(-1)
+        return a
+
+
+MODELS = Models()
+
+# =====================================================================
+# voices store (json per voice)
+# =====================================================================
+def vpath(vid: str, ext: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", vid):
+        raise HTTPException(400, "bad voice id")
+    return VDIR / f"{vid}.{ext}"
+
+
+def load_voice(vid: str) -> dict | None:
+    p = vpath(vid, "json")
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+# =====================================================================
+# app
+# =====================================================================
+app = FastAPI(title="Sakib AI Studio — Free Engine")
+_cors = dict(allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+try:  # notun Starlette: https site theke localhost call korar onumoti
+    import inspect
+    if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).parameters:
+        _cors["allow_private_network"] = True
+except Exception:  # noqa: BLE001
+    pass
+app.add_middleware(CORSMiddleware, **_cors)
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    # Chrome: https site theke localhost e call korte ei header lage
+    if request.method == "OPTIONS":
+        resp = await call_next(request)
+        resp.headers["Access-Control-Allow-Private-Network"] = "true"
+        return resp
+    if ACCESS_KEY and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        if request.headers.get("x-access-key", "") != ACCESS_KEY:
+            return JSONResponse({"detail": "Access key ভুল"}, status_code=401,
+                                headers={"Access-Control-Allow-Origin": "*"})
+    resp = await call_next(request)
+    resp.headers["Access-Control-Allow-Private-Network"] = "true"
+    return resp
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "ok": True, "engine": "indicf5", "status": MODELS.status, "error": MODELS.error,
+        "device": MODELS.device, "auth": bool(ACCESS_KEY), "unlimited": True,
+    }
+
+
+@app.post("/api/voices")
+async def add_voice(
+    file: UploadFile = File(...),
+    name: str = Form("My Voice"),
+    id: str = Form(""),
+    ref_text: str = Form(""),
+):
+    raw = await file.read()
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(400, "File onek boro")
+    try:
+        a = read_wav_bytes(raw)
+        ref = pick_reference(a)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Audio porte parlam na: {e}")
+    if ref.size < MIN_REF_SEC * SR:
+        raise HTTPException(400, "Kompokkhe 5 second porishkar kotha lagbe")
+
+    vid = id.strip() or uuid.uuid4().hex[:16]
+    write_wav(vpath(vid, "wav"), ref)
+    text = ref_text.strip()
+    auto = False
+    if not text:
+        try:
+            text = MODELS.transcribe(ref)
+            auto = True
+        except Exception as e:  # noqa: BLE001
+            vpath(vid, "wav").unlink(missing_ok=True)
+            raise HTTPException(500, f"Auto transcript hoyni ({e}). Recording e ja bolechen seta likhe din.")
+    meta = {"id": vid, "name": name.strip() or "My Voice", "ref_text": text, "auto": auto,
+            "clip_sec": round(ref.size / SR, 2), "created": int(time.time())}
+    vpath(vid, "json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return meta
+
+
+@app.get("/api/voices")
+def list_voices():
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(VDIR.glob("*.json"))]
+
+
+@app.get("/api/voices/{vid}")
+def get_voice(vid: str):
+    v = load_voice(vid)
+    if not v:
+        raise HTTPException(404, "voice_not_found")
+    return v
+
+
+@app.patch("/api/voices/{vid}")
+async def patch_voice(vid: str, request: Request):
+    v = load_voice(vid)
+    if not v:
+        raise HTTPException(404, "voice_not_found")
+    body = await request.json()
+    if isinstance(body.get("ref_text"), str) and body["ref_text"].strip():
+        v["ref_text"] = body["ref_text"].strip(); v["auto"] = False
+    if isinstance(body.get("name"), str) and body["name"].strip():
+        v["name"] = body["name"].strip()
+    vpath(vid, "json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
+    return v
+
+
+@app.get("/api/voices/{vid}/reference")
+def voice_ref(vid: str):
+    p = vpath(vid, "wav")
+    if not p.exists():
+        raise HTTPException(404, "voice_not_found")
+    return FileResponse(p, media_type="audio/wav")
+
+
+@app.delete("/api/voices/{vid}")
+def delete_voice(vid: str):
+    for ext in ("wav", "json"):
+        vpath(vid, ext).unlink(missing_ok=True)
+    return {"ok": True}
+
+
+@app.post("/api/tts")
+async def tts(request: Request):
+    body = await request.json()
+    text = str(body.get("text", "")).strip()
+    vid = str(body.get("voice_id", ""))
+    if not text:
+        raise HTTPException(400, "text khali")
+    if len(text) > 600:
+        raise HTTPException(400, "ekbare 600 okkhorer beshi na")
+    v = load_voice(vid)
+    if not v or not vpath(vid, "wav").exists():
+        raise HTTPException(404, "voice_not_found")
+    try:
+        speed = min(1.3, max(0.7, float(body.get("speed", 1.0) or 1.0)))
+        a = MODELS.synth(text, str(vpath(vid, "wav")), v["ref_text"], speed)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"TTS error: {str(e)[:300]}")
+    pcm = (np.clip(a, -1, 1) * 32767).astype("<i2").tobytes()
+    return Response(pcm, media_type="application/octet-stream", headers={"X-Sample-Rate": str(SR)})
+
+
+# website ta-o ei server theke dekhano (PC te http://localhost:8000 khullei hobe)
+@app.get("/")
+def index():
+    p = SITE / "index.html"
+    return FileResponse(p) if p.exists() else JSONResponse({"ok": True, "msg": "Sakib AI Studio Free Engine"})
+
+
+@app.get("/{name:path}")
+def static_files(name: str):
+    p = (SITE / name).resolve()
+    if SITE.resolve() in p.parents and p.is_file() and "free-engine" not in p.parts:
+        return FileResponse(p)
+    raise HTTPException(404)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    if os.getenv("PRELOAD", "1") == "1":
+        threading.Thread(target=MODELS.preload, daemon=True).start()
+    port = int(os.getenv("PORT", "8000"))
+    print(f"\n  Sakib AI Studio Free Engine -> http://localhost:{port}\n")
+    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=port, log_level="warning")
