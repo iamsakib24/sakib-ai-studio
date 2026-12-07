@@ -342,7 +342,8 @@ const FREE = {
     const headers = { ...(opts.headers || {}) }; if (FREE.key()) headers["x-access-key"] = FREE.key();
     let r;
     // server uttor na dile sharakkhon ghurbe na
-    const ms = opts.timeout ?? (path === "/api/tts" ? 150000 : path === "/api/voices" && opts.method === "POST" ? 0 : 15000);
+    // health: Modal ghumiye thakle jagte 1–2 minute lage
+    const ms = opts.timeout ?? (path === "/api/tts" ? 150000 : path === "/api/health" ? 140000 : path === "/api/voices" && opts.method === "POST" ? 0 : 20000);
     const ctl = new AbortController(); const tm = ms ? setTimeout(() => ctl.abort(), ms) : null;
     try { r = await fetch(base + path, { ...opts, headers, signal: ctl.signal }); }
     catch (err) {
@@ -360,6 +361,18 @@ const FREE = {
     return r;
   },
   async health() { return (await FREE.req("/api/health")).json(); },
+  // server ready na howa porjonto opekkha (Colab/Modal model load)
+  async waitReady(onTick) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 8 * 60 * 1000) {
+      const h = await FREE.health();
+      if (h.status === "ready") return h;
+      if (h.status === "error") throw new Error("মডেল লোড হয়নি: " + (h.error || "").slice(0, 150));
+      onTick && onTick(Math.round((Date.now() - t0) / 1000));
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    throw new Error("সার্ভার চালু হতে অনেক সময় নিচ্ছে — একটু পরে আবার চেষ্টা করুন");
+  },
   async listVoices() { return (await FREE.req("/api/voices")).json(); },
   async clone(name, wavBlob, id = "", refText = "") {
     const fd = new FormData();
@@ -772,8 +785,13 @@ $("#generateBtn").addEventListener("click", async () => {
 
   const btn = $("#generateBtn"), label = $(".btn-text", btn);
   state.busy = true; btn.classList.add("loading"); $("#genProgress").hidden = false; $("#genFill").style.width = "0%";
-  const t0 = performance.now();
+  let t0 = performance.now();
   try {
+    if (veng === "free") {
+      label.textContent = "সার্ভারের সাথে যুক্ত হচ্ছে…";
+      await FREE.waitReady((sec) => (label.textContent = `সার্ভার জাগছে… ${bn(sec)} সে (প্রথমবার ১–৩ মিনিট)`));
+      t0 = performance.now();
+    }
     const pieces = [];
     for (let i = 0; i < chunks.length; i++) {
       const el = (performance.now() - t0) / 1000, eta = i ? Math.round((el / i) * (chunks.length - i)) : 0;
@@ -979,7 +997,9 @@ $("#saveVoiceBtn").addEventListener("click", async () => {
   try {
     let voice;
     if (engine() === "free") {
-      label.textContent = "ক্লোন হচ্ছে (প্রথমবার ১–২ মিনিট)…";
+      label.textContent = "সার্ভারের সাথে যুক্ত হচ্ছে…";
+      await FREE.waitReady((sec) => (label.textContent = `সার্ভার জাগছে… ${bn(sec)} সে`));
+      label.textContent = "ক্লোন হচ্ছে…";
       const id = `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
       const refText = state.sample.fromScript ? $("#readScript").textContent.trim() : $("#refTextInput").value.trim();
       let meta;

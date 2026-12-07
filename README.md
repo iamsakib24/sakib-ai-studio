@@ -20,7 +20,11 @@ Bangla text-to-speech with voice cloning — 30 সেকেন্ডের ভ�
 | কোথায় চলে | Google Colab (ফ্রি GPU) বা নিজের PC | ElevenLabs ক্লাউড |
 | মডেল | [IndicF5](https://huggingface.co/ai4bharat/IndicF5) (AI4Bharat, MIT) | eleven_v4 |
 
-### ফ্রি ইঞ্জিন চালানো — Google Colab (GPU না থাকলে এটাই সেরা)
+### ⭐ ফ্রি ইঞ্জিন — Modal (স্থায়ী লিংক, সবচেয়ে সহজ রোজকার ব্যবহার)
+একবার deploy করলে লিংক কখনো বদলায় না, ভয়েস সার্ভারে স্থায়ী থাকে, Colab চালাতে হয় না।
+মাসে $30 ফ্রি ক্রেডিট (কার্ড লাগে) ≈ T4 GPU-তে ~৫০ ঘণ্টা। ধাপে ধাপে: **[free-engine/MODAL-SETUP.md](free-engine/MODAL-SETUP.md)**
+
+### ফ্রি ইঞ্জিন চালানো — Google Colab (কার্ড ছাড়া)
 1. [huggingface.co](https://huggingface.co/join)-এ ফ্রি অ্যাকাউন্ট → [ai4bharat/IndicF5](https://huggingface.co/ai4bharat/IndicF5) পেজে **Agree** → [Read token](https://huggingface.co/settings/tokens) বানান
 2. [colab.research.google.com](https://colab.research.google.com) → **File → Upload notebook** → `free-engine/Sakib_AI_Studio_Free_Engine.ipynb`
 3. **Runtime → Change runtime type → T4 GPU**
@@ -105,6 +109,7 @@ normalize.js      বাংলা সংখ্যা/চিহ্ন/সংক�
 vendor/lame.min.js  MP3 encoder (lamejs, LGPL)
 free-engine/
   server.py                          ফ্রি ইঞ্জিন সার্ভার (IndicF5 + Whisper, FastAPI)
+  modal_app.py + MODAL-SETUP.md      Modal-এ স্থায়ী লিংকে deploy
   Sakib_AI_Studio_Free_Engine.ipynb  Google Colab notebook
   start-free-engine.bat / .sh        নিজের PC-তে চালানোর স্ক্রিপ্ট
 .nojekyll         GitHub Pages-কে বলে ফাইল যেমন আছে তেমন দেখাতে

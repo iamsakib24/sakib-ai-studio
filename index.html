@@ -270,7 +270,7 @@
         <p class="hint">নিজের PC বা Google Colab-এ চালানো <b>Sakib Free Engine</b> — কোনো লিমিট নেই, কোনো টাকা লাগে না। Colab চালালে যে লিংক দেয় সেটা এখানে দিন।</p>
         <div class="form-grid one">
           <label>সার্ভার লিংক
-            <input id="serverInput" placeholder="https://xxxx.trycloudflare.com  বা  http://localhost:8000" autocomplete="off" />
+            <input id="serverInput" placeholder="https://…modal.run  বা  https://…trycloudflare.com" autocomplete="off" />
           </label>
           <label>Access key <small class="muted">(Colab দিলে লাগবে)</small>
             <input id="accessInput" type="password" placeholder="ঐচ্ছিক" autocomplete="off" />
@@ -279,6 +279,7 @@
         <div class="key-status" id="freeStatus"></div>
         <ol class="steps">
           <li><b>Colab:</b> <code>free-engine/Sakib_AI_Studio_Free_Engine.ipynb</code> Colab-এ খুলে ▶ Run all — শেষে লিংক দেবে</li>
+          <li><b>Modal (স্থায়ী লিংক, Colab লাগে না):</b> <code>free-engine/modal_app.py</code> deploy করুন → লিংক <code>https://…modal.run</code></li>
           <li><b>নিজের PC (NVIDIA GPU):</b> <code>free-engine/start-free-engine.bat</code> চালান → লিংক <code>http://localhost:8000</code></li>
         </ol>
         <div class="modal-foot">
