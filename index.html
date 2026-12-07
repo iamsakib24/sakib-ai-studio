@@ -43,7 +43,7 @@
         <p>এখনো কোনো ভয়েস নেই</p>
         <button class="btn btn-ghost btn-sm" id="emptyClone">প্রথম ভয়েস ক্লোন করুন</button>
       </div>
-      <button class="link-btn" id="syncVoices">↻ অ্যাকাউন্ট থেকে ভয়েস আনুন</button>
+      <button class="link-btn" id="syncVoices">↻ অন্য ডিভাইসের ভয়েস আনুন</button>
 
       <div class="panel-head mt"><h2>সাম্প্রতিক অডিও</h2></div>
       <ul class="history" id="historyList"></ul>
@@ -55,6 +55,9 @@
         <div class="editor-head">
           <input class="title-input" id="titleInput" placeholder="শিরোনাম (ঐচ্ছিক)" />
           <div class="toolbar">
+            <button class="chip magic" id="autoBtn" title="লেখা গল্পের মতো সাজিয়ে দেবে">✨ অটো সাজাও</button>
+            <button class="chip" id="undoBtn" hidden title="সাজানোর আগের লেখা ফিরিয়ে আনুন">↶ আগেরটা</button>
+            <span class="tb-sep"></span>
             <span class="tb-label">বিরতি যোগ করুন</span>
             <button class="chip" data-insert="[থামো 0.5]">০.৫ সে</button>
             <button class="chip" data-insert="[থামো 1]">১ সে</button>
@@ -64,8 +67,27 @@
         </div>
         <textarea id="textInput" spellcheck="false" placeholder="এখানে বাংলা লেখা দিন…&#10;&#10;যেমন: আসসালামু আলাইকুম। আজ আমি আপনাদের একটি গল্প শোনাবো। গল্পটা শুরু হয়েছিল এক বৃষ্টির সন্ধ্যায়…"></textarea>
         <div class="editor-foot">
-          <span id="charCount">০ / ৫০০০</span>
+          <span id="charCount">০</span>
           <span class="muted">টিপ: <code>[থামো 1.5]</code> লিখলে ঠিক ১.৫ সেকেন্ড থামবে</span>
+        </div>
+      </div>
+
+      <div class="panel style-panel">
+        <div class="panel-head">
+          <h2>🎙️ বলার স্টাইল <small class="muted" id="styleDetected"></small></h2>
+          <label class="switch tight">
+            <input type="checkbox" id="studioToggle" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>🎚️ স্টুডিও সাউন্ড</span>
+          </label>
+        </div>
+        <div class="style-chips" id="styleChips">
+          <button data-v="auto" class="on"><b>🎯 অটো</b><small>লেখা দেখে নিজেই বাছবে</small></button>
+          <button data-v="story"><b>📖 গল্প</b><small>প্রাণবন্ত, সংলাপে ভাব</small></button>
+          <button data-v="audiobook"><b>🎧 অডিওবুক</b><small>ধীর, উষ্ণ, শান্ত</small></button>
+          <button data-v="news"><b>📰 খবর</b><small>স্পষ্ট, স্থির, দ্রুত</small></button>
+          <button data-v="talk"><b>💬 স্বাভাবিক</b><small>গল্পগুজবের মতো</small></button>
+          <button data-v="drama"><b>🎭 নাটকীয়</b><small>বেশি আবেগ, লম্বা বিরতি</small></button>
         </div>
       </div>
 
@@ -96,6 +118,16 @@
             <div class="slider-row" data-k="paragraph"><span>নতুন প্যারা</span><input type="range" min="0" max="4" step="0.05" value="1"><output>1s</output></div>
           </div>
           <label class="switch">
+            <input type="checkbox" id="expressive" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>গল্পের মতো ভাব <small class="muted">(সংলাপ, প্রশ্ন, রহস্যে গতি বদলায়)</small></span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="autoPaste" />
+            <span class="track"><span class="thumb"></span></span>
+            <span>পেস্ট করলেই অটো সাজাও</span>
+          </label>
+          <label class="switch">
             <input type="checkbox" id="splitCommas" />
             <span class="track"><span class="thumb"></span></span>
             <span>কমা-তেও আলাদা করে থামো</span>
@@ -108,6 +140,11 @@
           <div class="slider-row v" data-s="similarity"><span>মিল <small>আসল কণ্ঠের কাছাকাছি</small></span><input type="range" min="0" max="1" step="0.05" value="0.85"><output>0.85</output></div>
           <div class="slider-row v" data-s="style"><span>স্টাইল <small>নাটকীয়তা</small></span><input type="range" min="0" max="1" step="0.05" value="0"><output>0.00</output></div>
           <div class="slider-row v" data-s="speed"><span>গতি</span><input type="range" min="0.7" max="1.2" step="0.05" value="1"><output>1.00</output></div>
+          <label class="switch" id="verifyRow" hidden>
+            <input type="checkbox" id="verifyToggle" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>শব্দ বাদ পড়লে নিজে আবার বানাও <small class="muted">(একটু ধীর, কিন্তু নির্ভুল)</small></span>
+          </label>
           <p class="hint small" id="settingsNote" hidden>ফ্রি ইঞ্জিনে শুধু <b>গতি</b> কাজ করে — বাকি ঢং আপনার রেকর্ডিং থেকেই আসে।</p>
         </div>
       </div>
@@ -167,8 +204,8 @@
       </div>
       <div id="recordBox" class="src-box">
         <div class="script">
-          <div class="script-label">এটা পড়ে শোনান</div>
-          <p>আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। ছোটবেলায় আমি নদীর ধারে বসে গল্পের বই পড়তে ভালোবাসতাম। এখন আমি প্রযুক্তি নিয়ে কাজ করি, আর নতুন কিছু শিখতে আমার সবসময়ই আগ্রহ। আপনি কি জানেন, ভালো একটি গল্প মানুষের মন বদলে দিতে পারে? তাই আসুন, আমরা সবাই মিলে সুন্দর গল্প বলি।</p>
+          <div class="script-label" id="scriptLabel">এটা পড়ে শোনান</div>
+          <p id="readScript" data-full="আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। ছোটবেলায় আমি নদীর ধারে বসে গল্পের বই পড়তে ভালোবাসতাম। এখন আমি প্রযুক্তি নিয়ে কাজ করি, আর নতুন কিছু শিখতে আমার সবসময়ই আগ্রহ। আপনি কি জানেন, ভালো একটি গল্প মানুষের মন বদলে দিতে পারে? তাই আসুন, আমরা সবাই মিলে সুন্দর গল্প বলি।" data-short="আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। তুমি কি আমার সাথে একটু হাঁটতে যাবে?">আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। ছোটবেলায় আমি নদীর ধারে বসে গল্পের বই পড়তে ভালোবাসতাম। এখন আমি প্রযুক্তি নিয়ে কাজ করি, আর নতুন কিছু শিখতে আমার সবসময়ই আগ্রহ। আপনি কি জানেন, ভালো একটি গল্প মানুষের মন বদলে দিতে পারে? তাই আসুন, আমরা সবাই মিলে সুন্দর গল্প বলি।</p>
         </div>
         <div class="rec-row">
           <button class="rec-btn" id="recBtn">
@@ -190,6 +227,9 @@
           <div class="muted small">MP3, WAV, M4A, OGG, WEBM — ৩০ সেকেন্ড যথেষ্ট</div>
         </label>
       </div>
+      <label class="full" id="refTextWrap" hidden>রেকর্ডিংয়ে যা বলেছেন হুবহু লিখুন <small class="muted">(ঐচ্ছিক — দিলে ক্লোন অনেক ভালো হয়; খালি রাখলে নিজে শুনে লিখে নেবে)</small>
+        <textarea id="refTextInput" rows="2"></textarea>
+      </label>
       <div class="sample-preview" id="samplePreview" hidden>
         <audio id="sampleAudio" controls></audio>
         <span class="badge" id="sampleDur"></span>
@@ -278,6 +318,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
+  <script src="normalize.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

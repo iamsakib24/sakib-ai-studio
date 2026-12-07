@@ -9,7 +9,10 @@ const BN = "০১২৩৪৫৬৭৮৯";
 const bn = (x) => String(x).replace(/\d/g, (d) => BN[d]);
 const fmt = (s) => { s = Math.max(0, s || 0); return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const MAX_TEXT = 5000;
+const MAX_TEXT_EL = 5000;      // ElevenLabs — credit bachate
+const MAX_TEXT_FREE = 50000;   // Free engine — unlimited, shudhu ek bare koto
+const curVoiceEngine = () => (state.voices.find((v) => v.id === state.selected)?.engine) || engine();
+const maxText = () => (curVoiceEngine() === "free" ? MAX_TEXT_FREE : MAX_TEXT_EL);
 const SR = 24000;
 const LS = {
   get: (k, d) => { try { const v = localStorage.getItem("sas_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -24,7 +27,8 @@ const AUTO_PAUSES = { comma: 0.22, dash: 0.30, ellipsis: 0.60, sentence: 0.55, q
 const PACE = { slow: 1.35, normal: 1.0, fast: 0.72 };
 const MAX_CHUNK = 260;
 const MANUAL_RE = /\[\s*(?:থামো|থামুন|বিরতি|pause|p|break)\s*([0-9০-৯]+(?:[.৷][0-9০-৯]+)?)?\s*(?:s|sec|সে)?\s*\]/gi;
-const SENT_RE = /(।|॥|\?|!|(?<!\.)\.(?!\.)(?=\s|$)|\.{3,}|…)/g;
+// bakko shesh: chinho (+ thik pore closing quote thakle seta-o ei bakker)
+const SENT_RE = /(?:।|॥|\?|!|(?<!\.)\.(?!\.)(?=\s|$|["”’'])|\.{3,}|…)+["”’'»)]*/g;
 const SOFT_RE = /(,|;|:|—|–)/g;
 const SPEAKABLE = /[ঀ-৿A-Za-z0-9]/;
 
@@ -34,7 +38,7 @@ const bnNum = (s, d) => {
   return isNaN(n) ? d : Math.max(0, Math.min(10, n));
 };
 function classify(p) {
-  p = p.trimEnd();
+  p = p.trimEnd().replace(/["”’'»)]+$/, "");
   if (p.endsWith("...") || p.endsWith("…")) return "ellipsis";
   if (p.endsWith("?")) return "question";
   if (p.endsWith("!")) return "exclaim";
@@ -53,11 +57,12 @@ function splitKeep(text, re) {
   const tail = text.slice(last).trim(); if (tail) out.push(tail);
   return out;
 }
-function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false, custom = {}, maxChunk = MAX_CHUNK } = {}) {
+function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false, custom = {}, maxChunk = MAX_CHUNK, expressive = false, pauseScale = 1 } = {}) {
   const P = { ...AUTO_PAUSES };
   if (mode === "custom") for (const k in custom) if (k in P) P[k] = Math.max(0, Math.min(10, +custom[k] || 0));
   const f = mode === "auto" ? PACE[pace] || 1 : 1;
   text = (text || "").replace(/\r\n?/g, "\n").replace(/[ \t ]+/g, " ");
+  if (typeof normalizeBangla === "function") text = normalizeBangla(text);
   const chunks = [];
   const addPause = (s, why) => { if (!chunks.length) return; const c = chunks[chunks.length - 1]; c.pause += s; c.reason += "+" + why; };
   const paras = text.split(/\n/);
@@ -92,7 +97,31 @@ function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false
     if (hasMore && chunks.length) addPause(P.paragraph * f - chunks[chunks.length - 1].pause * 0.5, "paragraph");
   });
   if (chunks.length) chunks[chunks.length - 1].pause = 0;
-  chunks.forEach((c, i) => { c.i = i; c.pause = Math.max(0, +c.pause.toFixed(3)); });
+  chunks.forEach((c, i) => {
+    c.i = i;
+    if (pauseScale !== 1 && !c.reason.includes("manual")) c.pause *= pauseScale;
+    // manush ek mape thame na: ±12% halka bhinnota (deterministic, preview ar audio ek-i thake)
+    if (mode === "auto" && c.pause > 0 && !c.reason.includes("manual")) {
+      let h = 0; for (const ch of c.text) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      c.pause *= 0.88 + ((h % 1000) / 1000) * 0.24;
+    }
+    c.pause = Math.max(0, +c.pause.toFixed(3));
+  });
+  // 🎭 golper moto bhab: bakkor dhoron onujayi gati (speed) bodlano
+  if (expressive && chunks.length) {
+    chunks.forEach((c, i) => {
+      const kind = c.reason.split("+")[0], prev = chunks[i - 1];
+      let f = 1;
+      const dialogue = /^["“‘'«]/.test(c.text.trim()) || /["“”]/.test(c.text);
+      if (dialogue) { f *= 1.05; c.dlg = true; if (prev) prev.pause = +(prev.pause + 0.12).toFixed(3); }
+      if (kind === "question") f *= 0.96;
+      if (kind === "exclaim") f *= 1.04;
+      if (kind === "ellipsis") f *= 0.9;                     // rohossho / dhire
+      if (!prev || prev.reason.includes("paragraph")) f *= 0.97; // paragraph er shuru shanto
+      if (i === chunks.length - 1 && chunks.length > 2) f *= 0.92; // golper shesh dhire
+      c.rate = +f.toFixed(3);
+    });
+  }
   return chunks;
 }
 
@@ -116,12 +145,18 @@ function fadeEdges(a, sr = SR, ms = 12) {
   for (let i = 0; i < n; i++) { const g = i / n; a[i] *= g; a[a.length - 1 - i] *= g; }
   return a;
 }
-function stitch(pieces, sr = SR) {
+function stitch(pieces, sr = SR, tone = true) {
   const parts = [], marks = []; let t = 0;
   for (const { audio, pause } of pieces) {
     const a = fadeEdges(trimSilence(audio, sr), sr);
     marks.push([t / sr, (t + a.length) / sr]); parts.push(a); t += a.length;
-    if (pause > 0) { const z = new Float32Array(Math.round(sr * pause)); parts.push(z); t += z.length; }
+    if (pause > 0 && !tone) { const z = new Float32Array(Math.round(sr * pause)); parts.push(z); t += z.length; }
+    else if (pause > 0) {
+      // ekdom digital nirobota na diye khub halka ghorer awaj — shunte natural lage
+      const z = new Float32Array(Math.round(sr * pause)); let prev = 0;
+      for (let i = 0; i < z.length; i++) { prev = prev * 0.96 + (Math.random() * 2 - 1) * 0.04; z[i] = prev * 0.0035; }
+      parts.push(z); t += z.length;
+    }
   }
   const out = new Float32Array(t); let o = 0;
   for (const p of parts) { out.set(p, o); o += p.length; }
@@ -129,6 +164,65 @@ function stitch(pieces, sr = SR) {
   if (peak > 0.95 || (peak > 0 && peak < 0.5)) { const g = 0.95 / peak; for (let i = 0; i < out.length; i++) out[i] *= g; }
   return { audio: out, marks };
 }
+/* 🎚️ STUDIO MASTERING — ElevenLabs er moto polish: EQ + compressor + ekoi volume + limiter */
+const MASTER = {
+  story: { hp: 80, mud: -2,   pres: 2.5, air: 2,   thr: -22, ratio: 3, target: -19 },
+  warm:  { hp: 70, mud: -1,   pres: 1.5, air: 1,   thr: -24, ratio: 2.5, target: -20, low: 1.5 },
+  news:  { hp: 90, mud: -2.5, pres: 3.5, air: 2,   thr: -20, ratio: 4, target: -18 },
+  light: { hp: 60, mud: 0,    pres: 0.5, air: 0.5, thr: -18, ratio: 2, target: -19 },
+};
+async function masterAudio(audio, preset = "story", sr = SR) {
+  const p = MASTER[preset] || MASTER.story;
+  if (!audio.length || typeof OfflineAudioContext === "undefined") return audio;
+  const ctx = new OfflineAudioContext(1, audio.length, sr);
+  const buf = ctx.createBuffer(1, audio.length, sr); buf.copyToChannel(audio, 0);
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const f = (type, freq, gain = 0, Q = 0.8) => { const n = ctx.createBiquadFilter(); n.type = type; n.frequency.value = freq; n.gain.value = gain; n.Q.value = Q; return n; };
+  const chain = [
+    f("highpass", p.hp, 0, 0.7),          // gum-gum awaj bad
+    f("peaking", 300, p.mud, 1.0),        // "ghola" bhab kom
+    f("lowshelf", 150, p.low || 0),       // ushnota (audiobook)
+    f("peaking", 3200, p.pres, 0.9),      // sposhto uccharon
+    f("highshelf", 9000, p.air),          // ujjolota
+  ];
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = p.thr; comp.knee.value = 8; comp.ratio.value = p.ratio; comp.attack.value = 0.006; comp.release.value = 0.16;
+  let node = src; for (const n of chain) { node.connect(n); node = n; } node.connect(comp); comp.connect(ctx.destination);
+  src.start();
+  const out = (await ctx.startRendering()).getChannelData(0).slice();
+  // ekoi volume: kotha bola ongsher RMS -> target dBFS
+  const win = Math.floor(sr * 0.05); let sum = 0, cnt = 0;
+  for (let i = 0; i + win <= out.length; i += win) {
+    let e = 0; for (let j = i; j < i + win; j++) e += out[j] * out[j];
+    const rms = Math.sqrt(e / win); if (rms > 0.01) { sum += e / win; cnt++; }
+  }
+  if (cnt) {
+    const g = Math.min(8, Math.pow(10, p.target / 20) / Math.sqrt(sum / cnt));
+    // soft limiter -1 dBFS
+    const L = 0.89;
+    for (let i = 0; i < out.length; i++) {
+      let x = out[i] * g; const a = Math.abs(x);
+      if (a > L) x = Math.sign(x) * (L + (1 - L) * Math.tanh((a - L) / (1 - L)));
+      out[i] = x;
+    }
+  }
+  return out;
+}
+function addRoomTone(audio, marks, sr = SR, level = 0.0022) {
+  // pause gulo te halka ghorer awaj (mastering er pore, jate noise bere na jay)
+  let prev = 0, k = 0;
+  for (let m = 0; m <= marks.length; m++) {
+    const from = m === 0 ? 0 : Math.round(marks[m - 1][1] * sr), to = m < marks.length ? Math.round(marks[m][0] * sr) : 0;
+    if (m === 0 || to <= from) continue;
+    for (let i = from; i < to && i < audio.length; i++) {
+      prev = prev * 0.96 + (Math.random() * 2 - 1) * 0.04; k++;
+      const edge = Math.min(1, (i - from) / (sr * 0.02), (to - i) / (sr * 0.02));
+      audio[i] += prev * level * edge;
+    }
+  }
+  return audio;
+}
+
 function floatToInt16(a) {
   const o = new Int16Array(a.length);
   for (let i = 0; i < a.length; i++) o[i] = Math.max(-1, Math.min(1, a[i])) * 32767;
@@ -268,9 +362,9 @@ const FREE = {
     return (await FREE.req(`/api/voices/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })).json();
   },
   async remove(id) { try { await FREE.req(`/api/voices/${id}`, { method: "DELETE" }); } catch {} },
-  async tts(voice, text, speed = 1) {
+  async tts(voice, text, speed = 1, verify = true) {
     const call = async () => {
-      const r = await FREE.req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice_id: voice.id, text, speed }) });
+      const r = await FREE.req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice_id: voice.id, text, speed, verify }) });
       const buf = await r.arrayBuffer(), i16 = new Int16Array(buf, 0, Math.floor(buf.byteLength / 2)), f = new Float32Array(i16.length);
       for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 32768;
       return f;
@@ -333,7 +427,7 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") $$(".modal:not([hid
 let healthTimer = null;
 async function refreshStatus() {
   const box = $("#engineStatus"); clearTimeout(healthTimer);
-  $("#settingsNote").hidden = engine() !== "free";
+  $("#settingsNote").hidden = engine() !== "free"; $("#verifyRow").hidden = engine() !== "free";
   if (engine() === "free") {
     if (!FREE.url()) { box.innerHTML = `<span class="pill warn clickable" data-settings>ফ্রি ইঞ্জিন সংযোগ করুন</span>`; return; }
     try {
@@ -385,6 +479,7 @@ async function connectFree(url, key, quiet = false) {
     st.className = "key-status ok";
     st.textContent = h.status === "ready" ? `✓ সংযুক্ত — ${h.device === "cuda" ? "GPU" : "CPU"}, কোনো লিমিট নেই` : "✓ সংযুক্ত — মডেল লোড হচ্ছে, ১–৩ মিনিট অপেক্ষা করুন";
     if (!quiet) toast("ফ্রি ইঞ্জিন সংযুক্ত ♾️");
+    syncFreeVoices().then((n) => n && toast(`অন্য ডিভাইসের ${bn(n)}টি ভয়েস যোগ হয়েছে`)).catch(() => {});
     return true;
   } catch (e) { st.className = "key-status err"; st.textContent = "✕ " + e.message; if (quiet) toast(e.message, true); return false; }
   finally { refreshStatus(); renderVoices(); }
@@ -460,14 +555,28 @@ $("#voiceList").addEventListener("click", async (e) => {
     state.voices = state.voices.filter((v) => v.id !== id); DB.del("samples", id).catch(() => {});
     renderVoices(); toast("ভয়েস সরানো হয়েছে"); return;
   }
-  state.selected = id; renderVoices();
+  state.selected = id; renderVoices(); updateCount();
 });
+// Onno device (phone/laptop) e banano voice server theke ana + recording o browser e rakha
+async function syncFreeVoices() {
+  let added = 0;
+  for (const v of await FREE.listVoices()) {
+    const have = await DB.get("samples", v.id).catch(() => null);
+    if (!have) {
+      try { const r = await FREE.req(`/api/voices/${v.id}/reference`); await DB.put("samples", await r.blob(), v.id); } catch {}
+    }
+    const ex = state.voices.find((x) => x.id === v.id);
+    if (!ex) { state.voices.push({ id: v.id, name: v.name, engine: "free", refText: v.ref_text, duration: v.clip_sec, created: Date.now() }); added++; }
+    else if (!ex.refText) ex.refText = v.ref_text;
+  }
+  renderVoices();
+  return added;
+}
 $("#syncVoices").addEventListener("click", async () => {
   try {
     let added = 0;
     if (engine() === "free") {
-      for (const v of await FREE.listVoices())
-        if (!state.voices.find((x) => x.id === v.id)) { state.voices.push({ id: v.id, name: v.name, engine: "free", refText: v.ref_text, created: Date.now() }); added++; }
+      added = await syncFreeVoices();
     } else {
       const mine = (await EL.listVoices()).filter((v) => ["cloned", "professional", "generated"].includes(v.category));
       for (const v of mine) if (!state.voices.find((x) => x.id === v.voice_id)) { state.voices.push({ id: v.voice_id, name: v.name, engine: "elevenlabs", created: Date.now() }); added++; }
@@ -501,8 +610,8 @@ async function loadHistory() {
 const ta = $("#textInput");
 function updateCount() {
   const n = ta.value.length;
-  $("#charCount").textContent = `${bn(n)} / ${bn(MAX_TEXT)}`;
-  $("#charCount").style.color = n > MAX_TEXT ? "var(--red)" : "";
+  $("#charCount").textContent = `${bn(n.toLocaleString("en"))} / ${bn(maxText().toLocaleString("en"))}`;
+  $("#charCount").style.color = n > maxText() ? "var(--red)" : "";
 }
 $$("[data-insert]").forEach((b) => b.addEventListener("click", () => {
   const ins = b.dataset.insert, pad = ins.startsWith("[") ? ` ${ins} ` : ins;
@@ -511,21 +620,76 @@ $$("[data-insert]").forEach((b) => b.addEventListener("click", () => {
 let tmr;
 function onText() { updateCount(); clearTimeout(tmr); tmr = setTimeout(analyze, 200); LS.set("text", ta.value); }
 ta.addEventListener("input", onText);
-const opts = () => ({ mode: state.mode, pace: state.pace, splitCommas: $("#splitCommas").checked, custom: state.custom });
+const opts = () => ({ mode: state.mode, pace: state.pace, splitCommas: $("#splitCommas").checked, custom: state.custom,
+  expressive: state.mode === "auto" && $("#expressive").checked, pauseScale: state.mode === "auto" ? state.pauseScale || 1 : 1 });
 function badge(p) {
   if (!p) return "";
   return `<span class="pz ${p >= 1 ? "lg" : p < 0.35 ? "sm" : ""}" title="বিরতি">${bn(p.toFixed(p < 1 ? 2 : 1))} সে</span>`;
 }
 function chunksHTML(chunks) {
-  return chunks.map((c, i) => `<span class="seg-text" data-i="${i}">${esc(c.text)}</span>${badge(c.pause)}${(c.reason || "").includes("paragraph") ? `<span class="pz-break"></span>` : ""}`).join("");
+  return chunks.map((c, i) => `<span class="seg-text${c.dlg ? " dlg" : ""}${c.rate && c.rate < 0.95 ? " slow" : ""}" data-i="${i}" ${c.rate && c.rate !== 1 ? `title="গতি ×${c.rate}"` : ""}>${esc(c.text)}</span>${badge(c.pause)}${(c.reason || "").includes("paragraph") ? `<span class="pz-break"></span>` : ""}`).join("");
 }
 function analyze() {
+  if (state.style === "auto" && typeof refreshStyleLabel === "function") refreshStyleLabel();
   if (!ta.value.trim()) { $("#pauseMap").innerHTML = `<span class="muted">লেখা দিলে এখানে দেখাবে কোথায় কতক্ষণ থামবে।</span>`; $("#mapStats").textContent = ""; return; }
-  const ch = buildChunks(ta.value.slice(0, MAX_TEXT), opts());
+  const ch = buildChunks(ta.value.slice(0, maxText()), opts());
   const total = ch.reduce((s, c) => s + c.pause, 0);
-  $("#pauseMap").innerHTML = chunksHTML(ch);
+  const eng = typeof findEnglish === "function" ? findEnglish(ta.value) : [];
+  $("#pauseMap").innerHTML = chunksHTML(ch) + (eng.length
+    ? `<div class="warn-note" style="flex-basis:100%">⚠️ ইংরেজি অক্ষরের শব্দ ঠিকমতো পড়তে পারে না, বাদ পড়তে পারে — বাংলায় লিখুন: <b>${esc(eng.slice(0, 8).join(", "))}</b>${eng.length > 8 ? " …" : ""}<br><small>যেমন: Computer → কম্পিউটার, Facebook → ফেসবুক</small></div>` : "");
   $("#mapStats").textContent = `· ${bn(ch.length)} অংশ · মোট বিরতি ${bn(total.toFixed(1))} সে`;
 }
+
+/* ---------- 🎙️ style presets (ElevenLabs er moto auto setting) ---------- */
+const PRESETS = {
+  story:     { name: "📖 গল্প",     pace: "normal", expressive: true,  pauseScale: 1.0,  speed: 1.0,  stability: 0.45, similarity: 0.85, style: 0.25, master: "story" },
+  audiobook: { name: "🎧 অডিওবুক",  pace: "normal", expressive: true,  pauseScale: 1.15, speed: 0.95, stability: 0.6,  similarity: 0.85, style: 0.1,  master: "warm" },
+  news:      { name: "📰 খবর",      pace: "normal", expressive: false, pauseScale: 0.85, speed: 1.03, stability: 0.7,  similarity: 0.8,  style: 0,    master: "news" },
+  talk:      { name: "💬 স্বাভাবিক", pace: "normal", expressive: true,  pauseScale: 0.9,  speed: 1.0,  stability: 0.4,  similarity: 0.85, style: 0.15, master: "story" },
+  drama:     { name: "🎭 নাটকীয়",   pace: "normal", expressive: true,  pauseScale: 1.2,  speed: 0.97, stability: 0.3,  similarity: 0.85, style: 0.45, master: "story" },
+};
+function detectStyle(text) {
+  const t = text || "";
+  const sents = (t.match(/[^।?!…]+[।?!…]+/g) || []).length || 1;
+  const dlg = (t.match(/["“”«»]/g) || []).length / 2;
+  const exc = (t.match(/!/g) || []).length;
+  const news = (t.match(/জানিয়েছেন|বলেছেন|প্রতিবেদন|অনুযায়ী|সরকার|মন্ত্রী|শতাংশ|কোটি|সংবাদ|আজ সকালে|গতকাল/g) || []).length;
+  if (news >= 3 && dlg < 2) return "news";
+  if (exc / sents > 0.25 && dlg >= 2) return "drama";
+  if (dlg / sents >= 0.12 || /একদিন|হঠাৎ|তারপর|গল্প|রাজা|গ্রামে/.test(t)) return t.length > 2500 && dlg / sents < 0.2 ? "audiobook" : "story";
+  if (t.length > 1800) return "audiobook";
+  return "talk";
+}
+state.style = LS.get("style", "auto");
+const activeStyle = () => (state.style === "auto" ? detectStyle(ta.value) : state.style);
+function setSlider(sel, v, digits = 2) {
+  const row = $(sel); if (!row) return;
+  $("input", row).value = v; $("output", row).textContent = (+v).toFixed(digits);
+}
+function applyPreset(key) {
+  const p = PRESETS[key]; if (!p) return;
+  state.pace = p.pace; $$("#paceSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === p.pace));
+  $("#expressive").checked = p.expressive;
+  state.pauseScale = p.pauseScale;
+  for (const k of ["stability", "similarity", "style", "speed"]) { state.settings[k] = p[k]; setSlider(`.slider-row.v[data-s=${k}]`, p[k]); }
+  state.master = p.master;
+}
+function refreshStyleLabel(force = false) {
+  const k = activeStyle();
+  $("#styleDetected").textContent = state.style === "auto" && ta.value.trim() ? `· এই লেখার জন্য বাছাই: ${PRESETS[k].name}` : "";
+  if (force || state.appliedStyle !== k) { applyPreset(k); state.appliedStyle = k; }  // shudhu style bodlale — user er slider bodol thake
+}
+$$("#styleChips button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.style));
+$("#styleChips").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.style = b.dataset.v; LS.set("style", state.style);
+  $$("#styleChips button").forEach((x) => x.classList.toggle("on", x === b));
+  if (state.mode !== "auto") $("#modeSeg button[data-v=auto]").click();
+  refreshStyleLabel(true); analyze();
+  toast(state.style === "auto" ? `🎯 অটো — ${PRESETS[activeStyle()].name} স্টাইল বাছাই হয়েছে` : `${PRESETS[state.style].name} স্টাইল`);
+});
+$("#studioToggle").checked = LS.get("studio", true);
+$("#studioToggle").addEventListener("change", () => LS.set("studio", $("#studioToggle").checked));
 
 /* ---------- controls ---------- */
 function seg(id, key) {
@@ -539,11 +703,45 @@ function seg(id, key) {
 }
 seg("#modeSeg", "mode"); seg("#paceSeg", "pace");
 $("#splitCommas").addEventListener("change", analyze);
+$("#expressive").checked = LS.get("expressive", true);
+$("#autoPaste").checked = LS.get("autoPaste", false);
+$("#expressive").addEventListener("change", () => { LS.set("expressive", $("#expressive").checked); analyze(); });
+$("#autoPaste").addEventListener("change", () => LS.set("autoPaste", $("#autoPaste").checked));
+
+/* ---------- ✨ auto sajao ---------- */
+let beforeAuto = null;
+function runAuto(silent = false) {
+  const src = ta.value;
+  if (!src.trim()) { if (!silent) toast("আগে লেখা দিন বা পেস্ট করুন", true); return; }
+  const { text, stats } = autoArrange(src);
+  if (text === src.trim()) { if (!silent) toast("লেখা আগে থেকেই সুন্দর সাজানো আছে ✨"); return; }
+  beforeAuto = src; ta.value = text; $("#undoBtn").hidden = false; onText();
+  if (state.mode !== "auto") $("#modeSeg button[data-v=auto]").click();
+  const parts = [];
+  if (stats.dari) parts.push(`${bn(stats.dari)}টি দাঁড়ি`);
+  if (stats.split) parts.push(`${bn(stats.split)}টি লম্বা বাক্য ভাগ`);
+  if (stats.trans) parts.push(`${bn(stats.trans)}টি নাটকীয় বিরতি`);
+  if (stats.para) parts.push(`${bn(stats.para)}টি নতুন প্যারা`);
+  if (stats.clean) parts.push(`${bn(stats.clean)}টি অপ্রয়োজনীয় চিহ্ন বাদ`);
+  toast("✨ সাজানো হয়েছে" + (parts.length ? " — " + parts.join(", ") : ""));
+}
+$("#autoBtn").addEventListener("click", () => runAuto());
+$("#undoBtn").addEventListener("click", () => {
+  if (beforeAuto === null) return;
+  ta.value = beforeAuto; beforeAuto = null; $("#undoBtn").hidden = true; onText(); toast("আগের লেখা ফিরিয়ে আনা হয়েছে");
+});
+ta.addEventListener("paste", () => setTimeout(() => {
+  if (ta.value.trim().length < 40) return;
+  if ($("#autoPaste").checked) runAuto(true);
+  else { const b = $("#autoBtn"); b.classList.remove("pulse"); void b.offsetWidth; b.classList.add("pulse"); toast("✨ অটো সাজাও চাপলে লেখাটা গল্পের মতো সাজিয়ে দেবে"); }
+}, 30));
 $$("#customBox .slider-row").forEach((row) => {
   const inp = $("input", row), out = $("output", row), k = row.dataset.k;
   state.custom[k] = +inp.value;
   inp.addEventListener("input", () => { out.textContent = `${inp.value}s`; state.custom[k] = +inp.value; analyze(); });
 });
+$("#verifyToggle").checked = LS.get("verify", true);
+$("#verifyToggle").addEventListener("change", () => LS.set("verify", $("#verifyToggle").checked));
 $$(".slider-row.v").forEach((row) => {
   const inp = $("input", row), out = $("output", row), k = row.dataset.s;
   inp.addEventListener("input", () => { out.textContent = (+inp.value).toFixed(2); state.settings[k] = +inp.value; });
@@ -558,8 +756,9 @@ $("#generateBtn").addEventListener("click", async () => {
   if (!engineReady(veng)) { toast(veng === "free" ? "সেটিংসে ফ্রি ইঞ্জিনের সার্ভার লিংক দিন" : "সেটিংসে ElevenLabs API key দিন", true); LS.set("engine", veng); return openSettings(); }
   const text = ta.value.trim();
   if (!text) return toast("বাংলা লেখা দিন", true);
-  if (text.length > MAX_TEXT) return toast(`সর্বোচ্চ ${bn(MAX_TEXT)} অক্ষর`, true);
-  const chunks = buildChunks(text, { ...opts(), maxChunk: veng === "free" ? 150 : MAX_CHUNK });
+  const lim = veng === "free" ? MAX_TEXT_FREE : MAX_TEXT_EL;
+  if (text.length > lim) return toast(`সর্বোচ্চ ${bn(lim.toLocaleString("en"))} অক্ষর${veng === "free" ? "" : " — বড় লেখার জন্য ফ্রি ইঞ্জিন ব্যবহার করুন"}`, true);
+  const chunks = buildChunks(text, { ...opts(), maxChunk: veng === "free" ? 110 : MAX_CHUNK });
   if (!chunks.length) return toast("পড়ার মতো কোনো লেখা নেই", true);
 
   const btn = $("#generateBtn"), label = $(".btn-text", btn);
@@ -568,17 +767,32 @@ $("#generateBtn").addEventListener("click", async () => {
   try {
     const pieces = [];
     for (let i = 0; i < chunks.length; i++) {
-      label.textContent = `তৈরি হচ্ছে ${bn(i + 1)}/${bn(chunks.length)}`;
+      const el = (performance.now() - t0) / 1000, eta = i ? Math.round((el / i) * (chunks.length - i)) : 0;
+      label.textContent = `তৈরি হচ্ছে ${bn(i + 1)}/${bn(chunks.length)}${eta > 20 ? ` · ~${bn(Math.ceil(eta / 60))} মিনিট বাকি` : ""}`;
       const prev = chunks.slice(Math.max(0, i - 2), i).map((c) => c.text).join(" ");
       const next = chunks.slice(i + 1, i + 3).map((c) => c.text).join(" ");
       let audio;
-      try { audio = veng === "free" ? await FREE.tts(voice, chunks[i].text, state.settings.speed) : await EL.tts(voice.id, chunks[i].text, prev, next, state.settings); }
-      catch (e) { throw new Error(`অংশ ${bn(i + 1)}: ${e.message}`); }
+      const rate = chunks[i].rate || 1;
+      const sp = Math.min(veng === "free" ? 1.3 : 1.2, Math.max(0.7, state.settings.speed * rate));
+      for (let attempt = 1; ; attempt++) {
+        try { audio = veng === "free" ? await FREE.tts(voice, chunks[i].text, sp, $("#verifyToggle").checked) : await EL.tts(voice.id, chunks[i].text, prev, next, { ...state.settings, speed: sp }); break; }
+        catch (e) {
+          if (attempt >= 3 || e.status === 401) throw new Error(`অংশ ${bn(i + 1)}: ${e.message}`);
+          label.textContent = `আবার চেষ্টা ${bn(i + 1)}/${bn(chunks.length)}…`;
+          await new Promise((r) => setTimeout(r, 3000 * attempt));
+        }
+      }
       pieces.push({ audio, pause: chunks[i].pause });
       $("#genFill").style.width = `${((i + 1) / chunks.length) * 100}%`;
     }
     label.textContent = "জোড়া লাগানো হচ্ছে…";
-    const { audio, marks } = stitch(pieces);
+    const studio = $("#studioToggle").checked;
+    let { audio, marks } = stitch(pieces, SR, !studio);
+    if (studio) {
+      label.textContent = "🎚️ স্টুডিও সাউন্ড…";
+      const preset = veng === "free" ? (PRESETS[activeStyle()]?.master || "story") : "light"; // ElevenLabs already polish kora
+      try { audio = addRoomTone(await masterAudio(audio, preset), marks); } catch (e) { console.warn("master failed", e); }
+    }
     const item = {
       id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       title: $("#titleInput").value.trim() || text.replace(/\s+/g, " ").slice(0, 48),
@@ -670,8 +884,14 @@ function openClone() {
   if (!engineReady()) { toast(engine() === "free" ? "আগে সেটিংসে ফ্রি ইঞ্জিন সংযোগ করুন" : "আগে সেটিংসে ElevenLabs API key দিন", true); return openSettings(); }
   $("#cloneEngine").textContent = engine() === "free" ? "♾️ ফ্রি ইঞ্জিনে ক্লোন হবে" : "ElevenLabs-এ ক্লোন হবে";
   $("#denoiseRow").hidden = engine() === "free";
+  const free = engine() === "free", sc = $("#readScript");
+  sc.textContent = free ? sc.dataset.short : sc.dataset.full;
+  $("#scriptLabel").textContent = free ? "এটা হুবহু পড়ুন, স্বাভাবিক ভাবে (৮–১২ সেকেন্ড) — একটা শব্দও বাদ দেবেন না" : "এটা পড়ে শোনান (২০–৩০ সেকেন্ড)";
+  REC_MAX = free ? 15 : 30;
+  $("#recTime").textContent = `0:00 / ${fmt(REC_MAX)}`;
+  $("#refTextInput").value = ""; $("#refTextWrap").hidden = true;
   state.sample = null; $("#samplePreview").hidden = true; $("#consent").checked = false;
-  $("#ringFg").style.strokeDashoffset = 339.3; $("#recTime").textContent = "0:00 / 0:30";
+  $("#ringFg").style.strokeDashoffset = 339.3; $("#recTime").textContent = `0:00 / ${fmt(REC_MAX)}`;
   $("#recHint").textContent = "লাল বাটনে চাপ দিয়ে শুরু করুন"; validate(); openModal("#cloneModal");
 }
 $("#openClone").addEventListener("click", openClone);
@@ -684,16 +904,19 @@ $("#srcSeg").addEventListener("click", (e) => {
 ["#consent", "#voiceName"].forEach((s) => $(s).addEventListener("input", validate));
 function validate() { $("#saveVoiceBtn").disabled = !(state.sample && $("#consent").checked); }
 
-async function setSample(blob) {
+async function setSample(blob, fromScript = false) {
   try {
     const r = await decodeToMono(await blob.arrayBuffer(), SR, 40);
     let peak = 0; for (const v of r.data) peak = Math.max(peak, Math.abs(v));
     const g = peak > 0 ? Math.min(4, 0.9 / peak) : 1; for (let i = 0; i < r.data.length; i++) r.data[i] *= g;
-    state.sample = { blob: encodeWav(r.data), duration: +r.duration.toFixed(1) };
+    state.sample = { blob: encodeWav(r.data), duration: +r.duration.toFixed(1), fromScript };
+    // free engine: script porle sei lekha-i reference; upload hole user chaile lekha dite pare
+    $("#refTextWrap").hidden = engine() !== "free" || fromScript;
     $("#sampleAudio").src = URL.createObjectURL(state.sample.blob); $("#samplePreview").hidden = false;
     const b = $("#sampleDur"); b.textContent = `${bn(r.duration.toFixed(1))} সে`; b.className = "badge" + (r.duration < 10 ? " warn" : "");
-    if (r.duration < 5) { state.sample = null; toast("কমপক্ষে ৫ সেকেন্ড লাগবে (৩০ সে সবচেয়ে ভালো)", true); }
-    else if (r.duration < 10) toast("১০ সেকেন্ডের কম — ভালো ক্লোনের জন্য ২০–৩০ সে দিন", true);
+    const free = engine() === "free";
+    if (r.duration < 5) { state.sample = null; toast("কমপক্ষে ৫ সেকেন্ড লাগবে", true); }
+    else if (r.duration < (free ? 7 : 10)) toast(free ? "একটু ছোট — পুরো লেখাটা পড়ুন (১০–১৫ সে)" : "১০ সেকেন্ডের কম — ভালো ক্লোনের জন্য ২০–৩০ সে দিন", true);
     else if (r.original > 40) toast("প্রথম ৪০ সেকেন্ড নেওয়া হয়েছে");
     validate();
   } catch { toast("এই অডিও ফাইল পড়া গেল না", true); }
@@ -705,7 +928,7 @@ $("#fileInput").addEventListener("change", (e) => e.target.files[0] && setSample
 drop.addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) setSample(f); });
 
 let rec = null, recStream = null, recChunks = [], recStart = 0, recRaf = 0, analyser = null, recCtx = null;
-const REC_MAX = 30;
+let REC_MAX = 30;
 $("#recBtn").addEventListener("click", () => (rec ? stopRec() : startRec()));
 async function startRec() {
   if (!navigator.mediaDevices?.getUserMedia) return toast("এই ব্রাউজারে রেকর্ড করা যাচ্ছে না (HTTPS লাগবে)", true);
@@ -713,7 +936,7 @@ async function startRec() {
   catch { return toast("মাইক্রোফোনের অনুমতি দিন", true); }
   recChunks = []; rec = new MediaRecorder(recStream); const r = rec;
   r.ondataavailable = (e) => e.data.size && recChunks.push(e.data);
-  r.onstop = () => { if (!r._cancel) setSample(new Blob(recChunks, { type: r.mimeType })); };
+  r.onstop = () => { if (!r._cancel) setSample(new Blob(recChunks, { type: r.mimeType }), true); };
   r.start(250); recStart = performance.now();
   recCtx = new (window.AudioContext || window.webkitAudioContext)(); analyser = recCtx.createAnalyser(); analyser.fftSize = 1024;
   recCtx.createMediaStreamSource(recStream).connect(analyser);
@@ -722,7 +945,7 @@ async function startRec() {
 }
 function recLoop() {
   const t = (performance.now() - recStart) / 1000;
-  $("#recTime").textContent = `${fmt(t)} / 0:30`;
+  $("#recTime").textContent = `${fmt(t)} / ${fmt(REC_MAX)}`;
   $("#ringFg").style.strokeDashoffset = 339.3 * (1 - Math.min(1, t / REC_MAX));
   const cv = $("#liveWave"), c = cv.getContext("2d"), d = new Uint8Array(analyser.fftSize);
   analyser.getByteTimeDomainData(d);
@@ -749,9 +972,21 @@ $("#saveVoiceBtn").addEventListener("click", async () => {
     if (engine() === "free") {
       label.textContent = "ক্লোন হচ্ছে (প্রথমবার ১–২ মিনিট)…";
       const id = `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-      const meta = await FREE.clone(name, state.sample.blob, id);
+      const refText = state.sample.fromScript ? $("#readScript").textContent.trim() : $("#refTextInput").value.trim();
+      let meta;
+      try { meta = await FREE.clone(name, state.sample.blob, id, refText); }
+      catch (e) {
+        // Cloudflare tunnel 100 second e request kete dey, kintu server pichone kaj chaliye jay
+        if (e.status !== 0 && e.status !== 524 && e.status !== 502) throw e;
+        label.textContent = "সার্ভার কাজ করছে… অপেক্ষা করুন";
+        for (let t = 0; t < 40 && !meta; t++) {
+          await new Promise((r) => setTimeout(r, 5000));
+          try { meta = await (await FREE.req(`/api/voices/${id}`)).json(); } catch {}
+        }
+        if (!meta) throw new Error("সার্ভার সাড়া দিচ্ছে না — Colab চালু আছে কিনা দেখুন, তারপর আবার চেষ্টা করুন");
+      }
       voice = { id: meta.id, name, engine: "free", refText: meta.ref_text, duration: state.sample.duration, created: Date.now() };
-      setTimeout(() => toast(`শোনা গেছে: “${meta.ref_text.slice(0, 60)}…” — ভুল হলে ✎ চেপে ঠিক করুন`), 2500);
+      if (meta.auto) setTimeout(() => toast(`শোনা গেছে: “${meta.ref_text.slice(0, 60)}…” — ভুল হলে ✎ চেপে ঠিক করুন`), 2500);
     } else {
       const id = await EL.clone(name, state.sample.blob, $("#denoise").checked);
       voice = { id, name, engine: "elevenlabs", duration: state.sample.duration, created: Date.now() };
@@ -768,7 +1003,7 @@ $("#saveVoiceBtn").addEventListener("click", async () => {
 /* ---------- init ---------- */
 $("#year").textContent = bn(new Date().getFullYear());
 ta.value = LS.get("text", "");
-renderVoices(); updateCount(); analyze(); loadHistory(); refreshStatus();
+renderVoices(); updateCount(); refreshStyleLabel(true); analyze(); loadHistory(); refreshStatus();
 (async () => {
   // Colab notebook er link: https://.../#server=https://xxx.trycloudflare.com&key=abcd
   const hp = new URLSearchParams(location.hash.slice(1));
@@ -777,4 +1012,5 @@ renderVoices(); updateCount(); analyze(); loadHistory(); refreshStatus();
     await connectFree(hp.get("server"), hp.get("key") || "", true);
     toast("ফ্রি ইঞ্জিন সংযুক্ত ♾️ — এখন আনলিমিটেড ভয়েস বানান");
   } else if (!engineReady()) setTimeout(openSettings, 400);
+  else if (engine() === "free") syncFreeVoices().catch(() => {});
 })();

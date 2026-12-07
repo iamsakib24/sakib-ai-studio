@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 import wave
+from difflib import SequenceMatcher
 from pathlib import Path
 
 os.environ.setdefault("USE_TF", "0")             # TensorFlow load korar dorkar nei
@@ -42,7 +43,8 @@ VDIR = DATA / "voices"
 VDIR.mkdir(parents=True, exist_ok=True)
 
 SR = 24000
-MAX_REF_SEC = 12.0     # IndicF5 15s er beshi hole nije kete fele, tai amra 12s e kati
+MAX_REF_SEC = 12.0     # auto transcript hole 12s e kati
+MAX_REF_SEC_TEXT = 14.5  # user lekha dile (script) 15s er niche purota rakhi — IndicF5 15s er beshi hole nije kete fele
 MIN_REF_SEC = 4.0
 ACCESS_KEY = os.getenv("ACCESS_KEY", "").strip()
 MODEL_REPO = os.getenv("INDICF5_MODEL", "ai4bharat/IndicF5")
@@ -82,7 +84,20 @@ def frame_db(a: np.ndarray, hop: int) -> np.ndarray:
     return 20 * np.log10(np.sqrt((f ** 2).mean(axis=1)) + 1e-9)
 
 
-def pick_reference(a: np.ndarray) -> np.ndarray:
+def clean_reference(a: np.ndarray) -> np.ndarray:
+    """Recording er fan/AC/ghorer noise kete fela — noise thakle clone eo noise chole ashe."""
+    if os.getenv("DENOISE_REF", "1") != "1":
+        return a
+    try:
+        import noisereduce as nr
+        b = nr.reduce_noise(y=a, sr=SR, stationary=True, prop_decrease=0.75, n_fft=1024)
+        return np.asarray(b, dtype=np.float32)
+    except Exception as e:  # noqa: BLE001
+        print("[free-engine] denoise skipped:", e)
+        return a
+
+
+def pick_reference(a: np.ndarray, max_sec: float = MAX_REF_SEC) -> np.ndarray:
     """30s recording theke <=12s er ekta porishkar ongsho, jeta kothar majhkhane na kete nirobotay shesh hoy.
     Deterministic — same input e same output (voice abar register korleo transcript mile)."""
     hop = int(SR * 0.02)
@@ -93,12 +108,12 @@ def pick_reference(a: np.ndarray) -> np.ndarray:
     start = max(0, loud[0] * hop - int(0.1 * SR))
     a = a[start:]
     db = frame_db(a, hop)
-    if a.size <= MAX_REF_SEC * SR:
+    if a.size <= max_sec * SR:
         out = a
     else:
         quiet = db < -38
         best = None
-        lo, hi = int(5.0 * SR / hop), int(MAX_REF_SEC * SR / hop)
+        lo, hi = int(5.0 * SR / hop), int(max_sec * SR / hop)
         run = 0
         for i in range(min(hi, quiet.size)):
             run = run + 1 if quiet[i] else 0
@@ -110,7 +125,7 @@ def pick_reference(a: np.ndarray) -> np.ndarray:
                 run = run + 1 if quiet[i] else 0
                 if run >= 4 and i >= lo:      # >=80ms
                     best = i - run // 2
-        cut = best * hop if best is not None else int(MAX_REF_SEC * SR)
+        cut = best * hop if best is not None else int(max_sec * SR)
         out = a[:cut]
     # shesher nirobota chhoto kora + fade
     db2 = frame_db(out, hop)
@@ -122,6 +137,20 @@ def pick_reference(a: np.ndarray) -> np.ndarray:
         out = out.copy(); out[-n:] *= np.linspace(1, 0, n, dtype=np.float32)
     peak = float(np.abs(out).max()) or 1.0
     return (out * min(4.0, 0.9 / peak)).astype(np.float32)
+
+
+_KEEP = re.compile("[\u0980-\u09FFA-Za-z0-9]")  # bangla okkhor + shonkhya (dari / chinho bad)
+
+
+def _norm(s: str) -> str:
+    return "".join(_KEEP.findall(s or ""))
+
+
+def similarity(target: str, heard: str) -> float:
+    a, b = _norm(target), _norm(heard)
+    if not a:
+        return 1.0
+    return SequenceMatcher(None, a, b).ratio()
 
 
 # =====================================================================
@@ -162,6 +191,10 @@ class Models:
     def preload(self):
         try:
             self.load_tts()
+            try:  # Whisper o age theke load — prothom clone e timeout hobe na
+                self.load_asr()
+            except Exception as e:  # noqa: BLE001
+                print("[free-engine] whisper preload failed:", e)
             self.status = "ready"
         except Exception as e:  # noqa: BLE001
             self.status = "error"
@@ -237,7 +270,7 @@ async def guard(request: Request, call_next):
 @app.get("/api/health")
 def health():
     return {
-        "ok": True, "engine": "indicf5", "status": MODELS.status, "error": MODELS.error,
+        "ok": True, "engine": "indicf5", "model": MODEL_REPO, "status": MODELS.status, "error": MODELS.error,
         "device": MODELS.device, "auth": bool(ACCESS_KEY), "unlimited": True,
     }
 
@@ -252,9 +285,14 @@ async def add_voice(
     raw = await file.read()
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(400, "File onek boro")
+    text = ref_text.strip()
     try:
-        a = read_wav_bytes(raw)
-        ref = pick_reference(a)
+        a = clean_reference(read_wav_bytes(raw))
+        ref = pick_reference(a, MAX_REF_SEC_TEXT if text else MAX_REF_SEC)
+        if text and ref.size < a.size * 0.97 and frame_db(a[ref.size:], int(SR * 0.02)).max() > -35:
+            # recording onek lomba chilo, kete fellam -> lekha ar mile na, tai auto transcript
+            text = ""
+            ref = pick_reference(a, MAX_REF_SEC)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Audio porte parlam na: {e}")
     if ref.size < MIN_REF_SEC * SR:
@@ -262,7 +300,6 @@ async def add_voice(
 
     vid = id.strip() or uuid.uuid4().hex[:16]
     write_wav(vpath(vid, "wav"), ref)
-    text = ref_text.strip()
     auto = False
     if not text:
         try:
@@ -331,13 +368,41 @@ async def tts(request: Request):
     v = load_voice(vid)
     if not v or not vpath(vid, "wav").exists():
         raise HTTPException(404, "voice_not_found")
-    try:
-        speed = min(1.3, max(0.7, float(body.get("speed", 1.0) or 1.0)))
-        a = MODELS.synth(text, str(vpath(vid, "wav")), v["ref_text"], speed)
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(500, f"TTS error: {str(e)[:300]}")
-    pcm = (np.clip(a, -1, 1) * 32767).astype("<i2").tobytes()
-    return Response(pcm, media_type="application/octet-stream", headers={"X-Sample-Rate": str(SR)})
+    speed = min(1.3, max(0.7, float(body.get("speed", 1.0) or 1.0)))
+    verify = bool(body.get("verify", True))
+    tries = 3 if verify else 1
+    ref_sec = v.get("clip_sec") or 10.0
+    ref_chars = max(1, len(_norm(v["ref_text"])))
+    expected = ref_sec * len(_norm(text)) / ref_chars / speed   # mote moto koto second hobar kotha
+    best, best_score, used = None, -1.0, 0
+    for k in range(tries):
+        used = k + 1
+        try:
+            a = MODELS.synth(text, str(vpath(vid, "wav")), v["ref_text"], speed)
+        except Exception as e:  # noqa: BLE001
+            if best is not None:
+                break
+            raise HTTPException(500, f"TTS error: {str(e)[:300]}")
+        if not verify:
+            best = a
+            break
+        try:
+            heard = MODELS.transcribe(a)
+            score = similarity(text, heard)
+        except Exception:  # noqa: BLE001 — Whisper na thakle check chara-i
+            best, best_score = a, 1.0
+            break
+        dur = a.size / SR
+        if expected > 1.5 and dur < expected * 0.55:   # onek chhoto -> shobdo bad porche
+            score *= 0.7
+        if score > best_score:
+            best, best_score = a, score
+        if score >= 0.8:
+            break
+    pcm = (np.clip(best, -1, 1) * 32767).astype("<i2").tobytes()
+    return Response(pcm, media_type="application/octet-stream", headers={
+        "X-Sample-Rate": str(SR), "X-Score": f"{max(best_score, 0):.2f}", "X-Tries": str(used),
+        "Access-Control-Expose-Headers": "X-Score, X-Tries"})
 
 
 # website ta-o ei server theke dekhano (PC te http://localhost:8000 khullei hobe)
