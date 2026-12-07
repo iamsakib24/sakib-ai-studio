@@ -341,8 +341,17 @@ const FREE = {
     const base = FREE.url(); if (!base) throw new Error("সেটিংসে ফ্রি ইঞ্জিনের সার্ভার লিংক দিন");
     const headers = { ...(opts.headers || {}) }; if (FREE.key()) headers["x-access-key"] = FREE.key();
     let r;
-    try { r = await fetch(base + path, { ...opts, headers }); }
-    catch { const e = new Error("ফ্রি ইঞ্জিন সার্ভারে সংযোগ হচ্ছে না — Colab/PC সার্ভার চালু আছে তো?"); e.status = 0; throw e; }
+    // server uttor na dile sharakkhon ghurbe na
+    const ms = opts.timeout ?? (path === "/api/tts" ? 150000 : path === "/api/voices" && opts.method === "POST" ? 0 : 15000);
+    const ctl = new AbortController(); const tm = ms ? setTimeout(() => ctl.abort(), ms) : null;
+    try { r = await fetch(base + path, { ...opts, headers, signal: ctl.signal }); }
+    catch (err) {
+      const e = new Error(err?.name === "AbortError"
+        ? "সার্ভার সাড়া দিচ্ছে না — Colab-এ ৩ নম্বর সেল শেষ হয়েছে কিনা আর সবুজ বক্স এসেছে কিনা দেখুন"
+        : "ফ্রি ইঞ্জিন সার্ভারে সংযোগ হচ্ছে না — Colab চালু আছে তো? লিংক বদলে গেলে নতুন লিংক দিন");
+      e.status = 0; throw e;
+    } finally { if (tm) clearTimeout(tm); }
+    if (r.status === 530 || r.status === 1033) { const e = new Error("এই Colab লিংকটা আর চালু নেই — Colab আবার চালিয়ে নতুন লিংক দিন"); e.status = 0; throw e; }
     if (!r.ok) {
       let msg = ""; try { msg = (await r.json()).detail || ""; } catch {}
       const e = new Error(r.status === 401 ? "Access key ভুল" : `ফ্রি ইঞ্জিন (${r.status}): ${String(msg).slice(0, 200)}`);
