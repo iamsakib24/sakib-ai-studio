@@ -379,3 +379,8 @@ label.full { margin-top: 12px; }
 .mood-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .rec-mini.on { background: var(--red); color: #fff; border-color: var(--red); }
 @media (max-width: 560px) { .mood-row { flex-wrap: wrap; } .mood-actions { width: 100%; justify-content: flex-start; } }
+
+/* ---------- ⚡ quality ---------- */
+.quality-box { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.quality-box .seg.wide { margin-bottom: 6px; }
+.quality-box .hint { margin: 0; }

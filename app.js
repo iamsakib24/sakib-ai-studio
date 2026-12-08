@@ -391,7 +391,7 @@ const FREE = {
     let r;
     // server uttor na dile sharakkhon ghurbe na
     // health: Modal ghumiye thakle jagte 1–2 minute lage
-    const ms = opts.timeout ?? (path === "/api/tts" ? 150000 : path === "/api/health" ? 140000 : path === "/api/voices" && opts.method === "POST" ? 0 : 20000);
+    const ms = opts.timeout ?? (path === "/api/tts" || path === "/api/tts_batch" ? 150000 : path === "/api/health" ? 140000 : path === "/api/voices" && opts.method === "POST" ? 0 : 20000);
     const ctl = new AbortController(); const tm = ms ? setTimeout(() => ctl.abort(), ms) : null;
     try { r = await fetch(base + path, { ...opts, headers, signal: ctl.signal }); }
     catch (err) {
@@ -432,9 +432,9 @@ const FREE = {
     return (await FREE.req(`/api/voices/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })).json();
   },
   async remove(id) { try { await FREE.req(`/api/voices/${id}`, { method: "DELETE" }); } catch {} },
-  async tts(voice, text, speed = 1, verify = true, mood = "") {
+  async tts(voice, text, speed = 1, verify = true, mood = "", quality = "") {
     const call = async () => {
-      const r = await FREE.req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice_id: voice.id, text, speed, verify, mood }) });
+      const r = await FREE.req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice_id: voice.id, text, speed, verify, mood, quality }) });
       const buf = await r.arrayBuffer(), i16 = new Int16Array(buf, 0, Math.floor(buf.byteLength / 2)), f = new Float32Array(i16.length);
       for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 32768;
       return f;
@@ -444,6 +444,24 @@ const FREE = {
       // Colab notun session hole voice harie jay -> browser e rakha sample theke abar register kori
       if (e.status !== 404 || !e.raw.includes("voice_not_found")) throw e;
       await FREE.ensureVoice(voice);
+      return await call();
+    }
+  },
+  // ⚡ onek line ek request e: server GPU te ek sathe banay, ferot dey joda PCM + proti line er dorghyo
+  async ttsBatch(voice, items, quality) {
+    const body = JSON.stringify({ voice_id: voice.id, quality, items: items.map((p) => ({ text: p.text, speed: p.sp, mood: p.mood })) });
+    const call = async () => {
+      const r = await FREE.req("/api/tts_batch", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      const lens = (r.headers.get("X-Lengths") || "").split(",").map(Number);
+      const buf = await r.arrayBuffer(), i16 = new Int16Array(buf, 0, Math.floor(buf.byteLength / 2));
+      if (lens.length !== items.length || lens.reduce((a, b) => a + b, 0) !== i16.length) throw Object.assign(new Error("সার্ভারের উত্তর অসম্পূর্ণ"), { status: 500 });
+      let o = 0;
+      return lens.map((n) => { const f = new Float32Array(n); for (let j = 0; j < n; j++) f[j] = i16[o + j] / 32768; o += n; return f; });
+    };
+    try { return await call(); }
+    catch (e) {
+      if (e.status !== 404 || !String(e.raw).includes("voice_not_found")) throw e;
+      await FREE.ensureVoice(voice);   // Colab notun session -> voice abar tule
       return await call();
     }
   },
@@ -881,14 +899,76 @@ $$("#customBox .slider-row").forEach((row) => {
   state.custom[k] = +inp.value;
   inp.addEventListener("input", () => { out.textContent = `${inp.value}s`; state.custom[k] = +inp.value; analyze(); });
 });
-$("#verifyToggle").checked = LS.get("verify", true);
-$("#verifyToggle").addEventListener("change", () => LS.set("verify", $("#verifyToggle").checked));
+const QUALITY_HINT = {
+  fast: "⚡ সবচেয়ে দ্রুত — ১৬ ধাপে বানায়, Whisper দিয়ে শোনে না (শুধু দৈর্ঘ্য দেখে)। খুব কমই কোনো শব্দ বাদ পড়তে পারে।",
+  balance: "⚖️ দ্রুত + নির্ভুল — ২৪ ধাপ, Whisper দিয়ে শুনে দেখে; শব্দ বাদ পড়লে একবার আবার বানায়।",
+  best: "💎 সেরা মান — ৩২ ধাপ, কড়া যাচাই, ৩ বার পর্যন্ত চেষ্টা। সবচেয়ে ধীর।",
+};
+state.quality = LS.get("quality", "balance");
+function showQuality() {
+  $$("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.quality));
+  $("#qualityHint").textContent = QUALITY_HINT[state.quality] || "";
+}
+$("#qualitySeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.quality = b.dataset.v; LS.set("quality", state.quality); showQuality();
+});
+showQuality();
 $$(".slider-row.v").forEach((row) => {
   const inp = $("input", row), out = $("output", row), k = row.dataset.s;
   inp.addEventListener("input", () => { out.textContent = (+inp.value).toFixed(2); state.settings[k] = +inp.value; });
 });
 
 /* ---------- generate ---------- */
+/* ⚡ druto banano: ek request e onek line (batch), ek sathe 2 ta request (network er opekkha lukano) */
+const EL_CONCURRENCY = 2;     // ElevenLabs free plan e 2 ta eksathe chole
+const FREE_BATCH = 8, FREE_BATCH_CHARS = 900, FREE_CONCURRENCY = 2;
+async function pool(items, n, fn) {
+  let k = 0, stop = false;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (!stop && k < items.length) {
+      const it = items[k++];
+      try { await fn(it); } catch (e) { stop = true; throw e; }
+    }
+  }));
+}
+async function withRetry(fn, what, label) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await fn(); }
+    catch (e) {
+      if (attempt >= 3 || [400, 401, 404, 405].includes(e.status)) { e.message = `${what}: ${e.message}`; throw e; }
+      label.textContent = `আবার চেষ্টা (${what})…`;
+      await new Promise((r) => setTimeout(r, 3000 * attempt));
+    }
+  }
+}
+async function synthFree(voice, plan, audios, onDone, label) {
+  const q = state.quality || "balance";
+  const batches = []; let cur = [], chars = 0;
+  for (const p of plan) {
+    if (cur.length && (cur.length >= FREE_BATCH || chars + p.text.length > FREE_BATCH_CHARS)) { batches.push(cur); cur = []; chars = 0; }
+    cur.push(p); chars += p.text.length;
+  }
+  if (cur.length) batches.push(cur);
+  await pool(batches, FREE_CONCURRENCY, async (b) => {
+    const what = b.length > 1 ? `অংশ ${bn(b[0].i + 1)}–${bn(b[b.length - 1].i + 1)}` : `অংশ ${bn(b[0].i + 1)}`;
+    if (FREE.batchOk !== false) {
+      try {
+        const res = await withRetry(() => FREE.ttsBatch(voice, b, q), what, label);
+        res.forEach((a, k) => (audios[b[k].i] = a)); onDone(b.length); return;
+      } catch (e) {
+        // purono server (batch nei) -> ek ek kore
+        if (!((e.status === 404 && !String(e.raw).includes("voice_not_found")) || e.status === 405)) throw e;
+        FREE.batchOk = false;
+      }
+    }
+    for (const p of b) {
+      audios[p.i] = await withRetry(() => FREE.tts(voice, p.text, p.sp, q !== "fast", p.mood, q), `অংশ ${bn(p.i + 1)}`, label);
+      onDone(1);
+    }
+  });
+}
+
 $("#generateBtn").addEventListener("click", async () => {
   if (state.busy) return;
   const voice = state.voices.find((v) => v.id === state.selected);
@@ -912,32 +992,37 @@ $("#generateBtn").addEventListener("click", async () => {
       if (voice.moods?.length) { label.textContent = "🎭 আবেগের নমুনা মিলিয়ে নিচ্ছি…"; await FREE.ensureVoice(voice); }
       t0 = performance.now();
     }
-    const pieces = [];
-    for (let i = 0; i < chunks.length; i++) {
-      const el = (performance.now() - t0) / 1000, eta = i ? Math.round((el / i) * (chunks.length - i)) : 0;
-      label.textContent = `তৈরি হচ্ছে ${bn(i + 1)}/${bn(chunks.length)}${eta > 20 ? ` · ~${bn(Math.ceil(eta / 60))} মিনিট বাকি` : ""}`;
-      const prev = chunks.slice(Math.max(0, i - 2), i).map((c) => c.text).join(" ");
-      const next = chunks.slice(i + 1, i + 3).map((c) => c.text).join(" ");
-      let audio;
-      const c = chunks[i], M = MOODS[c.mood] || MOODS.neutral, k = c.mood === "neutral" ? 0 : c.intensity || 0;
+    // প্রতিটা অংশের পরিকল্পনা: গতি, আবেগ, ElevenLabs সেটিং
+    const clamp01 = (x) => Math.max(0, Math.min(1, x));
+    const plan = chunks.map((c, i) => {
+      const M = MOODS[c.mood] || MOODS.neutral, k = c.mood === "neutral" ? 0 : c.intensity || 0;
       // ei abeg er asol recording thakle sei-i bhab dey — tokhon gati/jor kom bodlai
       const clip = veng === "free" && k > 0 && (voice.moods || []).includes(c.mood);
       const rate = (c.baseRate || 1) * (clip ? 1 + ((c.moodRate || 1) - 1) * 0.4 : c.moodRate || 1);
-      const sp = Math.min(veng === "free" ? 1.3 : 1.2, Math.max(0.7, state.settings.speed * rate));
-      const clamp01 = (x) => Math.max(0, Math.min(1, x));
-      const elS = { ...state.settings, speed: sp, stability: clamp01(state.settings.stability + M.stab * k), style: clamp01(state.settings.style + M.style * k) };
-      const elText = EL.isV3() && M.tag && k >= 0.5 ? `${M.tag} ${c.text}` : c.text;
-      for (let attempt = 1; ; attempt++) {
-        try { audio = veng === "free" ? await FREE.tts(voice, c.text, sp, $("#verifyToggle").checked, clip ? c.mood : "") : await EL.tts(voice.id, elText, prev, next, elS); break; }
-        catch (e) {
-          if (attempt >= 3 || e.status === 401) throw new Error(`অংশ ${bn(i + 1)}: ${e.message}`);
-          label.textContent = `আবার চেষ্টা ${bn(i + 1)}/${bn(chunks.length)}…`;
-          await new Promise((r) => setTimeout(r, 3000 * attempt));
-        }
-      }
-      pieces.push({ audio, pause: c.pause, gainDb: (c.gainDb || 0) * (clip ? 0.4 : 1) });
-      $("#genFill").style.width = `${((i + 1) / chunks.length) * 100}%`;
-    }
+      const sp = +Math.min(veng === "free" ? 1.3 : 1.2, Math.max(0.7, state.settings.speed * rate)).toFixed(3);
+      return {
+        i, text: c.text, sp, mood: clip ? c.mood : "", pause: c.pause, gainDb: (c.gainDb || 0) * (clip ? 0.4 : 1),
+        elText: EL.isV3() && M.tag && k >= 0.5 ? `${M.tag} ${c.text}` : c.text,
+        elS: { ...state.settings, speed: sp, stability: clamp01(state.settings.stability + M.stab * k), style: clamp01(state.settings.style + M.style * k) },
+        prev: chunks.slice(Math.max(0, i - 2), i).map((x) => x.text).join(" "),
+        next: chunks.slice(i + 1, i + 3).map((x) => x.text).join(" "),
+      };
+    });
+    const audios = new Array(chunks.length);
+    let done = 0;
+    const onDone = (n) => {
+      done += n;
+      const el = (performance.now() - t0) / 1000, eta = done ? Math.round((el / done) * (chunks.length - done)) : 0;
+      label.textContent = `তৈরি হচ্ছে ${bn(done)}/${bn(chunks.length)}${eta > 20 ? ` · ~${bn(Math.ceil(eta / 60))} মিনিট বাকি` : ""}`;
+      $("#genFill").style.width = `${(done / chunks.length) * 100}%`;
+    };
+    label.textContent = `তৈরি হচ্ছে ০/${bn(chunks.length)}`;
+    if (veng === "free") await synthFree(voice, plan, audios, onDone, label);
+    else await pool(plan, EL_CONCURRENCY, async (p) => {
+      audios[p.i] = await withRetry(() => EL.tts(voice.id, p.elText, p.prev, p.next, p.elS), `অংশ ${bn(p.i + 1)}`, label);
+      onDone(1);
+    });
+    const pieces = plan.map((p) => ({ audio: audios[p.i], pause: p.pause, gainDb: p.gainDb }));
     label.textContent = "জোড়া লাগানো হচ্ছে…";
     const studio = $("#studioToggle").checked;
     let { audio, marks } = stitch(pieces, SR, !studio);

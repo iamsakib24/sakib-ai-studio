@@ -32,7 +32,7 @@ if os.name == "nt":  # Windows e torch.compile (triton) thake na — bondho rakh
     os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
@@ -156,14 +156,24 @@ def similarity(target: str, heard: str) -> float:
 # =====================================================================
 # models (lazy load, background e preload)
 # =====================================================================
+HOP = 256                                         # F5 mel hop (24 kHz)
+MAX_BATCH = int(os.getenv("MAX_BATCH", "8"))      # ek GPU pass e koto line
+FRAME_BUDGET = int(os.getenv("FRAME_BUDGET", "16000"))  # batch * mel frame — T4 er memory te dhore
+
+
 class Models:
     def __init__(self):
         self.tts = None
         self.asr = None
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()       # GPU: ek somoy ekta TTS kaj
+        self.asr_lock = threading.Lock()   # Whisper alada — TTS er sathe sathe cholte pare
         self.status = "loading"
         self.error = ""
         self.device = "cpu"
+        self._fast_parts = None            # (cfm, vocoder, text_fn) ba False
+        self.fast_ok = os.getenv("FAST_PATH", "1") == "1"
+        self.fp16 = os.getenv("FP16", "1") == "1"
+        self._refs: dict = {}
 
     def load_tts(self):
         if self.tts is not None:
@@ -191,6 +201,7 @@ class Models:
     def preload(self):
         try:
             self.load_tts()
+            self._fast()
             try:  # Whisper o age theke load — prothom clone e timeout hobe na
                 self.load_asr()
             except Exception as e:  # noqa: BLE001
@@ -201,11 +212,22 @@ class Models:
             self.error = str(e)[:500]
             print("[free-engine] model load failed:", e)
 
+    # ---------------- Whisper ----------------
     def transcribe(self, a: np.ndarray) -> str:
-        asr = self.load_asr()
-        out = asr({"raw": a, "sampling_rate": SR}, generate_kwargs={"language": "bengali", "task": "transcribe"})
-        return re.sub(r"\s+", " ", out.get("text", "")).strip()
+        return self.transcribe_many([a])[0]
 
+    def transcribe_many(self, arrs: list) -> list:
+        """onek gulo audio ek sathe Whisper e (batch) — ek ek kore chalanor cheye onek druto"""
+        asr = self.load_asr()
+        kw = {"language": "bengali", "task": "transcribe"}
+        with self.asr_lock:
+            outs = asr([{"raw": np.asarray(a, dtype=np.float32), "sampling_rate": SR} for a in arrs],
+                       batch_size=min(8, max(1, len(arrs))), generate_kwargs=kw)
+        if isinstance(outs, dict):
+            outs = [outs]
+        return [re.sub(r"\s+", " ", (o or {}).get("text", "")).strip() for o in outs]
+
+    # ---------------- TTS: purono poth (ek line) ----------------
     def synth(self, text: str, ref_path: str, ref_text: str, speed: float = 1.0) -> np.ndarray:
         m = self.load_tts()
         with self.lock:
@@ -219,6 +241,119 @@ class Models:
             a = a.astype(np.float32) / 32768.0
         a = a.astype(np.float32).reshape(-1)
         return a
+
+    # ---------------- TTS: druto poth (onek line ek GPU pass e) ----------------
+    def _fast(self):
+        """HuggingFace wrapper er bhetor theke F5 model (CFM) ar vocoder ber kora.
+        Pele: reference proti bar abar process korte hoy na, ar onek line ek sathe (batch) hoy."""
+        if self._fast_parts is not None or not self.fast_ok:
+            return self._fast_parts or None
+        m = self.load_tts()
+        cfm = voc = None
+        try:
+            mods = [mod for _, mod in m.named_modules()] + [x for x in vars(m).values() if hasattr(x, "decode")]
+            for mod in mods:
+                if cfm is None and hasattr(mod, "sample") and hasattr(mod, "transformer") and hasattr(mod, "mel_spec"):
+                    cfm = mod
+                if voc is None and hasattr(mod, "decode") and "vocos" in type(mod).__name__.lower():
+                    voc = mod
+            from f5_tts.model.utils import convert_char_to_pinyin as text_fn
+        except Exception as e:  # noqa: BLE001
+            print("[free-engine] fast path off:", e)
+            text_fn = None
+        self._fast_parts = (cfm, voc, text_fn) if (cfm is not None and voc is not None and text_fn) else False
+        print("[free-engine] fast batch path:", "ON" if self._fast_parts else "OFF (ek ek kore banabe)")
+        return self._fast_parts or None
+
+    def _ref(self, path: str):
+        """reference wav -> GPU tensor (cache: proti line e abar disk/pydub lage na)"""
+        import torch
+        key = (path, os.path.getmtime(path))
+        if key not in self._refs:
+            a = read_wav_bytes(Path(path).read_bytes())
+            a = np.concatenate([a, np.zeros(int(0.05 * SR), np.float32)])  # IndicF5 er moto shesh e 50ms nirobota
+            t = torch.from_numpy(a).unsqueeze(0)
+            rms = float(torch.sqrt(torch.mean(t ** 2)))
+            if rms < 0.1:
+                t = t * 0.1 / max(rms, 1e-6)
+            if len(self._refs) > 32:
+                self._refs.clear()
+            self._refs[key] = (t.to(self.device), rms)
+        return self._refs[key]
+
+    def _sample(self, cfm, cond, text_list, dur, steps):
+        import torch
+        kw = dict(cond=cond, text=text_list, duration=dur, steps=steps, cfg_strength=2.0, sway_sampling_coef=-1.0)
+        if self.fp16 and cond.is_cuda:
+            try:  # T4 e fp16 ~2x druto; gondogol hole nijei fp32 e fere
+                with torch.autocast("cuda", dtype=torch.float16):
+                    g, _ = cfm.sample(**kw)
+                if torch.isfinite(g).all():
+                    return g
+                print("[free-engine] fp16 NaN -> fp32")
+            except Exception as e:  # noqa: BLE001
+                if "out of memory" in str(e).lower():
+                    raise
+                print("[free-engine] fp16 failed -> fp32:", e)
+            self.fp16 = False
+        g, _ = cfm.sample(**kw)
+        return g
+
+    def synth_many(self, texts: list, speeds: list, ref_path: str, ref_text: str, steps: int = 32) -> list:
+        """onek line ek sathe. druto poth na thakle ek ek kore (purono poth)."""
+        fp = self._fast()
+        if not fp:
+            return [self.synth(t, ref_path, ref_text, s) for t, s in zip(texts, speeds)]
+        import torch
+        cfm, voc, text_fn = fp
+        audio, rms = self._ref(ref_path)
+        rt = ref_text.strip()
+        if not rt.endswith(". "):
+            rt += " " if rt.endswith(".") else ". "
+        ref_len = audio.shape[-1] // HOP
+        ref_sec = audio.shape[-1] / SR
+        rb = max(1, len(rt.encode("utf-8")))
+        max_bytes = int(rb / ref_sec * (25 - ref_sec))
+        out: list = [None] * len(texts)
+        dur, idx = {}, []
+        for i, t in enumerate(texts):
+            if len(t.encode("utf-8")) > max_bytes:
+                out[i] = self.synth(t, ref_path, ref_text, speeds[i])   # khub lomba line: IndicF5 nije bhag kore
+            else:
+                dur[i] = ref_len + int(ref_len / rb * len(t.encode("utf-8")) / speeds[i])
+                idx.append(i)
+        idx.sort(key=lambda i: dur[i])   # shoman lomba line eksathe -> padding e GPU nosto kom
+        batches, cur = [], []
+        for i in idx:
+            if cur and (len(cur) >= MAX_BATCH or dur[i] * (len(cur) + 1) > FRAME_BUDGET):
+                batches.append(cur); cur = []
+            cur.append(i)
+        if cur:
+            batches.append(cur)
+        for b in batches:
+            try:
+                with self.lock, torch.inference_mode():
+                    cond = audio.repeat(len(b), 1)
+                    texts_b = text_fn([rt + texts[i] for i in b])
+                    d = torch.tensor([dur[i] for i in b], device=audio.device, dtype=torch.long)
+                    gen = self._sample(cfm, cond, texts_b, d, steps)
+                    for k, i in enumerate(b):
+                        mel = gen[k:k + 1, ref_len:dur[i], :].to(torch.float32).permute(0, 2, 1)
+                        w = voc.decode(mel)
+                        if rms < 0.1:
+                            w = w * rms / 0.1
+                        out[i] = w.squeeze().float().cpu().numpy().astype(np.float32).reshape(-1)
+            except Exception as e:  # noqa: BLE001
+                print("[free-engine] batch failed, ek ek kore:", str(e)[:300])
+                try:
+                    torch.cuda.empty_cache()
+                except Exception:  # noqa: BLE001
+                    pass
+                if "out of memory" not in str(e).lower():
+                    self._fast_parts = False
+                for i in b:
+                    out[i] = self.synth(texts[i], ref_path, ref_text, speeds[i])
+        return out
 
 
 MODELS = Models()
@@ -313,6 +448,7 @@ def health():
     return {
         "ok": True, "engine": "indicf5", "model": MODEL_REPO, "status": MODELS.status, "error": MODELS.error,
         "device": MODELS.device, "auth": bool(ACCESS_KEY), "unlimited": True,
+        "batch": True, "fast_path": bool(MODELS._fast_parts), "fp16": MODELS.fp16,
     }
 
 
@@ -411,59 +547,117 @@ def delete_voice(vid: str):
     return {"ok": True}
 
 
-@app.post("/api/tts")
-async def tts(request: Request):
-    body = await request.json()
-    text = str(body.get("text", "")).strip()
-    vid = str(body.get("voice_id", ""))
-    if not text:
-        raise HTTPException(400, "text khali")
-    if len(text) > 600:
-        raise HTTPException(400, "ekbare 600 okkhorer beshi na")
+# ⚡ quality: (F5 step, check, koto bar chesta, Whisper mil koto hole thik)
+#   fast    — 16 step, shudhu dorghyo dekhe check (Whisper nei)  -> sobcheye druto
+#   balance — 24 step, Whisper check, dorkar hole 1 bar abar       -> druto + nirbhul
+#   best    — 32 step, Whisper check, 3 bar porjonto               -> purono, sobcheye dhire
+QUALITY = {
+    "fast": (16, "light", 2, 0.0),
+    "balance": (24, "whisper", 2, 0.7),
+    "best": (32, "whisper", 3, 0.8),
+    "nocheck": (32, "none", 1, 0.0),
+}
+
+
+def voice_ref(v: dict, vid: str, mood: str):
+    """🎭 ei line er abeg er nomuna thakle sei recording, na hole mul recording"""
+    mm = (v.get("moods") or {}).get(mood) if mood in MOODS else None
+    if mm and mpath(vid, mood).exists():
+        return str(mpath(vid, mood)), mm["ref_text"], mm.get("clip_sec") or 10.0, mood
+    return str(vpath(vid, "wav")), v["ref_text"], v.get("clip_sec") or 10.0, "default"
+
+
+def synth_items(vid: str, items: list, quality: str):
+    """items: [{text, speed, mood}] -> (audio list, score list, mood list). Ek-i abeg er line gulo ek sathe GPU te."""
     v = load_voice(vid)
     if not v or not vpath(vid, "wav").exists():
         raise HTTPException(404, "voice_not_found")
-    speed = min(1.3, max(0.7, float(body.get("speed", 1.0) or 1.0)))
-    verify = bool(body.get("verify", True))
-    tries = 3 if verify else 1
-    # 🎭 ei line er abeg er nomuna thakle sei recording diye bolbo
-    mood = str(body.get("mood", "") or "")
-    ref_path, ref_text, ref_sec, used_mood = str(vpath(vid, "wav")), v["ref_text"], v.get("clip_sec") or 10.0, "default"
-    mm = (v.get("moods") or {}).get(mood) if mood in MOODS else None
-    if mm and mpath(vid, mood).exists():
-        ref_path, ref_text, ref_sec, used_mood = str(mpath(vid, mood)), mm["ref_text"], mm.get("clip_sec") or 10.0, mood
-    ok_score = 0.6 if used_mood == "whisper" else 0.8   # ফিসফিস Whisper kom bujhe
-    ref_chars = max(1, len(_norm(ref_text)))
-    expected = ref_sec * len(_norm(text)) / ref_chars / speed   # mote moto koto second hobar kotha
-    best, best_score, used = None, -1.0, 0
-    for k in range(tries):
-        used = k + 1
-        try:
-            a = MODELS.synth(text, ref_path, ref_text, speed)
-        except Exception as e:  # noqa: BLE001
-            if best is not None:
+    steps, check, tries, ok = QUALITY.get(quality, QUALITY["balance"])
+    n = len(items)
+    texts = [str(it.get("text", "")).strip() for it in items]
+    if any(not t for t in texts):
+        raise HTTPException(400, "text khali")
+    if any(len(t) > 600 for t in texts):
+        raise HTTPException(400, "ekbare 600 okkhorer beshi na")
+    speeds = [min(1.3, max(0.7, float(it.get("speed", 1.0) or 1.0))) for it in items]
+    best: list = [None] * n
+    scores = [-1.0] * n
+    used = ["default"] * n
+    groups: dict = {}
+    for i, it in enumerate(items):
+        r = voice_ref(v, vid, str(it.get("mood", "") or ""))
+        groups.setdefault(r[0], (r, []))[1].append(i)
+    for (ref_path, ref_text, ref_sec, umood), idx in groups.values():
+        ref_chars = max(1, len(_norm(ref_text)))
+        need = (ok - 0.15) if umood == "whisper" else ok   # ফিসফিস Whisper kom bujhe
+        pending = list(idx)
+        for attempt in range(tries):
+            try:
+                audios = MODELS.synth_many([texts[i] for i in pending], [speeds[i] for i in pending], ref_path, ref_text, steps)
+            except Exception as e:  # noqa: BLE001
+                if all(best[i] is not None for i in pending):
+                    break
+                raise HTTPException(500, f"TTS error: {str(e)[:300]}")
+            heard = None
+            if check == "whisper":
+                try:
+                    heard = MODELS.transcribe_many(audios)
+                except Exception as e:  # noqa: BLE001 — Whisper na thakle shudhu dorghyo dekhe
+                    print("[free-engine] whisper check failed:", e)
+            for k, i in enumerate(pending):
+                a = audios[k]
+                used[i] = umood
+                if check == "none":
+                    best[i], scores[i] = a, 1.0
+                    continue
+                score = similarity(texts[i], heard[k]) if heard is not None else 1.0
+                expected = ref_sec * len(_norm(texts[i])) / ref_chars / speeds[i]   # mote moto koto second
+                dur = a.size / SR
+                if expected > 1.5 and dur < expected * 0.55:      # onek chhoto -> shobdo bad porche
+                    score *= 0.7 if heard is not None else 0.5
+                if expected > 1.0 and dur > expected * 2.2 + 1.0:  # onek lomba -> gibberish
+                    score *= 0.7 if heard is not None else 0.5
+                if score > scores[i]:
+                    best[i], scores[i] = a, score
+            thr = need if heard is not None else 0.9
+            pending = [i for i in pending if scores[i] < thr]
+            if not pending:
                 break
-            raise HTTPException(500, f"TTS error: {str(e)[:300]}")
-        if not verify:
-            best = a
-            break
-        try:
-            heard = MODELS.transcribe(a)
-            score = similarity(text, heard)
-        except Exception:  # noqa: BLE001 — Whisper na thakle check chara-i
-            best, best_score = a, 1.0
-            break
-        dur = a.size / SR
-        if expected > 1.5 and dur < expected * 0.55:   # onek chhoto -> shobdo bad porche
-            score *= 0.7
-        if score > best_score:
-            best, best_score = a, score
-        if score >= ok_score:
-            break
-    pcm = (np.clip(best, -1, 1) * 32767).astype("<i2").tobytes()
+    return best, scores, used
+
+
+def _quality(body: dict) -> str:
+    q = str(body.get("quality", "") or "")
+    if q in QUALITY:
+        return q
+    return "best" if body.get("verify", True) else "nocheck"   # purono site er jonno
+
+
+@app.post("/api/tts")
+def tts(body: dict = Body(...)):
+    vid = str(body.get("voice_id", ""))
+    best, scores, used = synth_items(vid, [{"text": body.get("text", ""), "speed": body.get("speed", 1.0),
+                                            "mood": body.get("mood", "")}], _quality(body))
+    pcm = (np.clip(best[0], -1, 1) * 32767).astype("<i2").tobytes()
     return Response(pcm, media_type="application/octet-stream", headers={
-        "X-Sample-Rate": str(SR), "X-Score": f"{max(best_score, 0):.2f}", "X-Tries": str(used), "X-Mood": used_mood,
-        "Access-Control-Expose-Headers": "X-Score, X-Tries, X-Mood"})
+        "X-Sample-Rate": str(SR), "X-Score": f"{max(scores[0], 0):.2f}", "X-Mood": used[0],
+        "Access-Control-Expose-Headers": "X-Score, X-Mood"})
+
+
+@app.post("/api/tts_batch")
+def tts_batch(body: dict = Body(...)):
+    """⚡ onek line ek request e — network er ana-neya kom, GPU te ek sathe"""
+    items = body.get("items") or []
+    if not isinstance(items, list) or not items:
+        raise HTTPException(400, "items khali")
+    if len(items) > 32 or sum(len(str(it.get("text", ""))) for it in items) > 6000:
+        raise HTTPException(400, "ek request e onek beshi lekha")
+    best, scores, used = synth_items(str(body.get("voice_id", "")), items, _quality(body))
+    pcm = [(np.clip(a, -1, 1) * 32767).astype("<i2") for a in best]
+    return Response(b"".join(p.tobytes() for p in pcm), media_type="application/octet-stream", headers={
+        "X-Sample-Rate": str(SR), "X-Lengths": ",".join(str(p.size) for p in pcm),
+        "X-Scores": ",".join(f"{max(s, 0):.2f}" for s in scores), "X-Moods": ",".join(used),
+        "Access-Control-Expose-Headers": "X-Lengths, X-Scores, X-Moods"})
 
 
 # website ta-o ei server theke dekhano (PC te http://localhost:8000 khullei hobe)

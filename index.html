@@ -167,11 +167,15 @@
           <div class="slider-row v" data-s="similarity"><span>মিল <small>আসল কণ্ঠের কাছাকাছি</small></span><input type="range" min="0" max="1" step="0.05" value="0.85"><output>0.85</output></div>
           <div class="slider-row v" data-s="style"><span>স্টাইল <small>নাটকীয়তা</small></span><input type="range" min="0" max="1" step="0.05" value="0"><output>0.00</output></div>
           <div class="slider-row v" data-s="speed"><span>গতি</span><input type="range" min="0.7" max="1.2" step="0.05" value="1"><output>1.00</output></div>
-          <label class="switch" id="verifyRow" hidden>
-            <input type="checkbox" id="verifyToggle" checked />
-            <span class="track"><span class="thumb"></span></span>
-            <span>শব্দ বাদ পড়লে নিজে আবার বানাও <small class="muted">(একটু ধীর, কিন্তু নির্ভুল)</small></span>
-          </label>
+          <div id="verifyRow" class="quality-box" hidden>
+            <label class="field-label">⚡ গতি বনাম মান <small class="muted">(ফ্রি ইঞ্জিন)</small></label>
+            <div class="seg wide" id="qualitySeg">
+              <button data-v="fast">⚡ দ্রুত</button>
+              <button data-v="balance" class="on">⚖️ ব্যালান্স</button>
+              <button data-v="best">💎 সেরা</button>
+            </div>
+            <p class="hint small" id="qualityHint"></p>
+          </div>
           <p class="hint small" id="settingsNote" hidden>ফ্রি ইঞ্জিনে শুধু <b>গতি</b> কাজ করে — বাকি ঢং আপনার রেকর্ডিং থেকেই আসে।</p>
         </div>
       </div>
