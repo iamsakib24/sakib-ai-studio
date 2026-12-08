@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sakib AI Studio — Claude · Gemini · বাংলা ভয়েস</title>
+  <meta name="description" content="Sakib AI Studio — Claude ও Gemini দিয়ে লিখুন, নিজের ক্লোন কণ্ঠে বাংলা অডিও বানান — সব এক জায়গায়।" />
+  <meta name="theme-color" content="#0e4d3a" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4d3a'/%3E%3Cg fill='%23f6d9a1'%3E%3Crect x='6' y='13' width='3' height='6' rx='1.5'/%3E%3Crect x='11' y='9' width='3' height='14' rx='1.5'/%3E%3Crect x='16' y='6' width='3' height='20' rx='1.5'/%3E%3Crect x='21' y='10' width='3' height='12' rx='1.5'/%3E%3C/g%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@600;800&family=Fraunces:opsz,wght@9..144,700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><rect x="3" y="12" width="3" height="8" rx="1.5"/><rect x="9" y="7" width="3" height="18" rx="1.5"/><rect x="15" y="3" width="3" height="26" rx="1.5"/><rect x="21" y="9" width="3" height="14" rx="1.5"/><rect x="27" y="13" width="3" height="6" rx="1.5"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">Sakib <span>AI</span> Studio</div>
+        <div class="brand-sub">লেখা · ভাবনা · কণ্ঠ — সব এক জায়গায়</div>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab" data-tab="claude" role="tab"><span class="t-ic">✍️</span><span>Claude</span></button>
+      <button class="tab" data-tab="gemini" role="tab"><span class="t-ic">✨</span><span>Gemini</span></button>
+      <button class="tab" data-tab="voice" role="tab"><span class="t-ic">🎙️</span><span>ভয়েস স্টুডিও</span></button>
+    </nav>
+    <div class="top-right">
+      <div class="status" id="engineStatus"></div>
+      <button class="btn btn-ghost btn-sm" id="openAccounts">🔑 অ্যাকাউন্ট</button>
+    </div>
+  </header>
+
+  <div class="view chat-view" id="view-claude" hidden></div>
+  <div class="view chat-view" id="view-gemini" hidden></div>
+
+  <div class="view" id="view-voice" hidden>
+  <div class="voice-banner" id="voiceNoKey" hidden>
+    ✨ ভয়েস স্টুডিও চলে <b>Google Gemini</b> দিয়ে — আগে একটা Gemini অ্যাকাউন্ট (API key) যোগ করুন।
+    <button class="btn btn-primary btn-sm" id="voiceNoKeyBtn">🔑 Gemini অ্যাকাউন্ট যোগ করুন</button>
+  </div>
+  <main class="layout">
+    <!-- ========== Sidebar ========== -->
+    <aside class="panel voices">
+      <div class="panel-head">
+        <h2>আমার ভয়েস</h2>
+      </div>
+      <div class="voice-add">
+        <button class="btn btn-primary btn-sm" id="openClone">🧬 নিজের কণ্ঠ ক্লোন</button>
+        <button class="btn btn-ghost btn-sm" id="openGVoices">＋ Google কণ্ঠ</button>
+      </div>
+      <p class="hint">নিজের ২০–৩০ সেকেন্ডের রেকর্ডিং দিয়ে কণ্ঠ ক্লোন করুন, অথবা Google-এর তৈরি কণ্ঠ বেছে নিন।</p>
+      <ul class="voice-list" id="voiceList"></ul>
+      <div class="empty" id="voiceEmpty">
+        <div class="empty-icon">🎙️</div>
+        <p>এখনো কোনো ভয়েস নেই</p>
+        <button class="btn btn-ghost btn-sm" id="emptyClone">নিজের কণ্ঠ ক্লোন করুন</button>
+        <button class="btn btn-ghost btn-sm" id="emptyGoogle">Google কণ্ঠ বাছুন</button>
+      </div>
+      <button class="link-btn" id="syncVoices">↻ অন্য ডিভাইসে ক্লোন করা কণ্ঠ আনুন</button>
+
+      <div class="panel-head mt"><h2>সাম্প্রতিক অডিও</h2></div>
+      <ul class="history" id="historyList"></ul>
+    </aside>
+
+    <!-- ========== Main ========== -->
+    <section class="main-col">
+      <div class="panel editor">
+        <div class="editor-head">
+          <input class="title-input" id="titleInput" placeholder="শিরোনাম (ঐচ্ছিক)" />
+          <div class="toolbar">
+            <button class="chip magic" id="autoBtn" title="লেখা গল্পের মতো সাজিয়ে দেবে">✨ অটো সাজাও</button>
+            <button class="chip" id="undoBtn" hidden title="সাজানোর আগের লেখা ফিরিয়ে আনুন">↶ আগেরটা</button>
+            <span class="tb-sep"></span>
+            <span class="tb-label">বিরতি যোগ করুন</span>
+            <button class="chip" data-insert="[থামো 0.5]">০.৫ সে</button>
+            <button class="chip" data-insert="[থামো 1]">১ সে</button>
+            <button class="chip" data-insert="[থামো 2]">২ সে</button>
+            <button class="chip" data-insert="...">…</button>
+            <span class="tb-sep"></span>
+            <span class="tb-label">আবেগ</span>
+            <button class="chip emo" data-insert="[আনন্দ]" title="আনন্দ — এরপরের লাইনগুলো খুশিতে">😄</button>
+            <button class="chip emo" data-insert="[দুঃখ]" title="দুঃখ — এরপরের লাইনগুলো কষ্টে">😢</button>
+            <button class="chip emo" data-insert="[ভয়]" title="ভয়/রহস্য">😨</button>
+            <button class="chip emo" data-insert="[রাগ]" title="রাগ">😠</button>
+            <button class="chip emo" data-insert="[অবাক]" title="অবাক">😲</button>
+            <button class="chip emo" data-insert="[ফিসফিস]" title="ফিসফিস">🤫</button>
+            <button class="chip emo" data-insert="[শান্ত]" title="শান্ত/মমতা">😌</button>
+            <button class="chip emo" data-insert="[স্বাভাবিক]" title="স্বাভাবিক — আবেগ বন্ধ">😐</button>
+          </div>
+        </div>
+        <textarea id="textInput" spellcheck="false" placeholder="এখানে বাংলা লেখা দিন…&#10;&#10;যেমন: আসসালামু আলাইকুম। আজ আমি আপনাদের একটি গল্প শোনাবো। গল্পটা শুরু হয়েছিল এক বৃষ্টির সন্ধ্যায়…"></textarea>
+        <div class="editor-foot">
+          <span id="charCount">০</span>
+          <span class="muted">টিপ: <code>[থামো 1.5]</code> লিখলে ঠিক ১.৫ সেকেন্ড থামবে · <code>[দুঃখ]</code> লিখলে প্যারার বাকিটা দুঃখে বলবে</span>
+        </div>
+      </div>
+
+      <div class="panel style-panel">
+        <div class="panel-head">
+          <h2>🎙️ বলার স্টাইল <small class="muted" id="styleDetected"></small></h2>
+          <label class="switch tight">
+            <input type="checkbox" id="studioToggle" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>🎚️ স্টুডিও সাউন্ড</span>
+          </label>
+        </div>
+        <div class="style-chips" id="styleChips">
+          <button data-v="auto" class="on"><b>🎯 অটো</b><small>লেখা দেখে নিজেই বাছবে</small></button>
+          <button data-v="story"><b>📖 গল্প</b><small>প্রাণবন্ত, সংলাপে ভাব</small></button>
+          <button data-v="audiobook"><b>🎧 অডিওবুক</b><small>ধীর, উষ্ণ, শান্ত</small></button>
+          <button data-v="news"><b>📰 খবর</b><small>স্পষ্ট, স্থির, দ্রুত</small></button>
+          <button data-v="talk"><b>💬 স্বাভাবিক</b><small>গল্পগুজবের মতো</small></button>
+          <button data-v="drama"><b>🎭 নাটকীয়</b><small>বেশি আবেগ, লম্বা বিরতি</small></button>
+        </div>
+        <div class="mood-bar">
+          <label class="switch tight">
+            <input type="checkbox" id="moodToggle" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>🎭 অটো আবেগ <small class="muted">— প্রতিটা লাইন পড়ে বুঝবে আনন্দ, দুঃখ, ভয়, রাগ, অবাক, ফিসফিস না শান্ত</small></span>
+          </label>
+          <div class="seg" id="moodLevel">
+            <button data-v="low">হালকা</button>
+            <button data-v="mid" class="on">মাঝারি</button>
+            <button data-v="high">বেশি</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>বিরতি (Pause)</h2>
+            <div class="seg" id="modeSeg">
+              <button data-v="auto" class="on">অটো</button>
+              <button data-v="custom">কাস্টম</button>
+            </div>
+          </div>
+          <div id="autoBox">
+            <p class="hint">দাঁড়ি, কমা, প্রশ্নবোধক, নতুন প্যারা দেখে নিজে থেকেই বুঝে নেবে কোথায় কতক্ষণ থামতে হবে।</p>
+            <label class="field-label">বলার গতি</label>
+            <div class="seg wide" id="paceSeg">
+              <button data-v="slow">ধীর</button>
+              <button data-v="normal" class="on">স্বাভাবিক</button>
+              <button data-v="fast">দ্রুত</button>
+            </div>
+          </div>
+          <div id="customBox" hidden>
+            <div class="slider-row" data-k="sentence"><span>দাঁড়ি ( । )</span><input type="range" min="0" max="3" step="0.05" value="0.55"><output>0.55s</output></div>
+            <div class="slider-row" data-k="question"><span>প্রশ্ন ( ? )</span><input type="range" min="0" max="3" step="0.05" value="0.65"><output>0.65s</output></div>
+            <div class="slider-row" data-k="exclaim"><span>বিস্ময় ( ! )</span><input type="range" min="0" max="3" step="0.05" value="0.6"><output>0.6s</output></div>
+            <div class="slider-row" data-k="comma"><span>কমা ( , )</span><input type="range" min="0" max="2" step="0.05" value="0.22"><output>0.22s</output></div>
+            <div class="slider-row" data-k="ellipsis"><span>ডট ( … )</span><input type="range" min="0" max="3" step="0.05" value="0.6"><output>0.6s</output></div>
+            <div class="slider-row" data-k="paragraph"><span>নতুন প্যারা</span><input type="range" min="0" max="4" step="0.05" value="1"><output>1s</output></div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="expressive" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>গল্পের মতো ভাব <small class="muted">(সংলাপ, প্রশ্ন, রহস্যে গতি বদলায়)</small></span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="autoPaste" />
+            <span class="track"><span class="thumb"></span></span>
+            <span>পেস্ট করলেই অটো সাজাও</span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="splitCommas" />
+            <span class="track"><span class="thumb"></span></span>
+            <span>কমা-তেও আলাদা করে থামো</span>
+          </label>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>কণ্ঠের সেটিং</h2></div>
+          <div class="quality-box first">
+            <label class="field-label">মডেল</label>
+            <div class="seg wide" id="qualitySeg">
+              <button data-v="gemini-3.8-flash-lite-tts">⚡ দ্রুত (Flash-Lite)</button>
+              <button data-v="gemini-3.8-flash-tts" class="on">💎 সেরা (Flash)</button>
+            </div>
+            <p class="hint small" id="qualityHint"></p>
+          </div>
+          <div class="slider-row v" data-s="speed"><span>গতি <small>স্টাইলের সাথে মিলিয়ে</small></span><input type="range" min="0.8" max="1.2" step="0.05" value="1"><output>1.00</output></div>
+          <label class="field-label">উচ্চারণ</label>
+          <div class="seg wide" id="accentSeg">
+            <button data-v="bd" class="on">🇧🇩 বাংলাদেশি</button>
+            <button data-v="in">কলকাতা</button>
+          </div>
+          <label class="field-label">বাড়তি নির্দেশ <small class="muted">(ঐচ্ছিক — কণ্ঠকে কীভাবে বলতে হবে)</small></label>
+          <textarea id="customStyle" class="style-input" rows="2" placeholder="যেমন: গ্রামের বৃদ্ধ দাদু নাতিকে গল্প শোনাচ্ছেন / হাসিখুশি তরুণী উপস্থাপিকা"></textarea>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>বিরতির ম্যাপ <small class="muted" id="mapStats"></small></h2></div>
+        <div class="pause-map" id="pauseMap"><span class="muted">লেখা দিলে এখানে দেখাবে কোথায় কতক্ষণ থামবে।</span></div>
+      </div>
+
+      <div class="generate-bar">
+        <div class="selected-voice" id="selectedVoice">কোনো ভয়েস সিলেক্ট করা হয়নি</div>
+        <div class="gen-right">
+          <div class="progress" id="genProgress" hidden><div class="progress-fill" id="genFill"></div></div>
+          <button class="btn btn-primary btn-lg" id="generateBtn">
+            <span class="btn-text">অডিও তৈরি করুন</span>
+            <span class="spinner"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="panel output" id="outputPanel" hidden>
+        <div class="panel-head">
+          <h2 id="outTitle">আউটপুট</h2>
+          <div class="dl">
+            <button class="btn btn-ghost btn-sm" id="dlMp3">⬇ MP3</button>
+            <a class="btn btn-ghost btn-sm" id="dlWav" download>⬇ WAV</a>
+          </div>
+        </div>
+        <div class="player">
+          <button class="play" id="playBtn" aria-label="Play">
+            <svg class="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+            <svg class="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+          </button>
+          <div class="wave-wrap"><canvas id="waveCanvas"></canvas></div>
+          <div class="time mono" id="timeLabel">0:00 / 0:00</div>
+        </div>
+        <div class="transcript" id="transcript"></div>
+        <audio id="audio" preload="auto"></audio>
+      </div>
+    </section>
+  </main>
+  </div>
+
+  <footer class="footer">
+    © <span id="year"></span> <b>Sakib AI Studio</b> · তৈরি করেছেন MD Sakib Al Hasan · Claude (Anthropic) · Gemini (Google)
+  </footer>
+
+  <!-- ========== Clone modal ========== -->
+  <div class="modal" id="cloneModal" hidden>
+    <div class="modal-card">
+      <button class="x" data-close aria-label="Close">✕</button>
+      <h2>🧬 নিজের কণ্ঠ ক্লোন</h2>
+      <span class="badge">Google Gemini — ২ ধাপ</span>
+      <p class="hint" style="margin-top:8px">শান্ত ঘরে, মাইক থেকে এক হাত দূরে কথা বলুন। দুটো রেকর্ডিংই <b>একই মাইকে, একই জায়গায়</b> করুন — Google মিলিয়ে দেখে কণ্ঠটা আপনারই কিনা।</p>
+      <ol class="stepper" id="stepper">
+        <li data-step="ref" class="on"><b>১</b> কণ্ঠের নমুনা <small>২০–৩০ সে</small></li>
+        <li data-step="consent"><b>২</b> সম্মতির বাক্য <small>৫–১০ সে</small></li>
+      </ol>
+      <div class="script">
+        <div class="script-label" id="scriptLabel">এটা পড়ে শোনান</div>
+        <div class="seg" id="consentLangRow" hidden><button data-v="bn" class="on">বাংলা</button><button data-v="en">English</button></div>
+        <p id="readScript" data-full="আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। ছোটবেলায় আমি নদীর ধারে বসে গল্পের বই পড়তে ভালোবাসতাম। এখন আমি প্রযুক্তি নিয়ে কাজ করি, আর নতুন কিছু শিখতে আমার সবসময়ই আগ্রহ। আপনি কি জানেন, ভালো একটি গল্প মানুষের মন বদলে দিতে পারে? তাই আসুন, আমরা সবাই মিলে সুন্দর গল্প বলি।" data-short="আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। তুমি কি আমার সাথে একটু হাঁটতে যাবে?">আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। ছোটবেলায় আমি নদীর ধারে বসে গল্পের বই পড়তে ভালোবাসতাম। এখন আমি প্রযুক্তি নিয়ে কাজ করি, আর নতুন কিছু শিখতে আমার সবসময়ই আগ্রহ। আপনি কি জানেন, ভালো একটি গল্প মানুষের মন বদলে দিতে পারে? তাই আসুন, আমরা সবাই মিলে সুন্দর গল্প বলি।</p>
+      </div>
+      <div class="seg wide" id="srcSeg">
+        <button data-v="record" class="on">🎙️ রেকর্ড করুন</button>
+        <button data-v="upload">📁 ফাইল আপলোড</button>
+      </div>
+      <div id="recordBox" class="src-box">
+        <div class="rec-row">
+          <button class="rec-btn" id="recBtn">
+            <svg viewBox="0 0 120 120" class="ring"><circle cx="60" cy="60" r="54" class="ring-bg"/><circle cx="60" cy="60" r="54" class="ring-fg" id="ringFg"/></svg>
+            <span class="rec-dot"></span>
+          </button>
+          <div class="rec-info">
+            <div class="rec-time mono" id="recTime">0:00 / 0:30</div>
+            <canvas id="liveWave" width="360" height="56"></canvas>
+            <div class="muted small" id="recHint">লাল বাটনে চাপ দিয়ে শুরু করুন</div>
+          </div>
+        </div>
+      </div>
+      <div id="uploadBox" class="src-box" hidden>
+        <label class="drop" id="drop">
+          <input type="file" id="fileInput" accept="audio/*,video/*" hidden />
+          <div class="drop-icon">⤒</div>
+          <div><b>ফাইল টেনে আনুন</b> বা ক্লিক করুন</div>
+          <div class="muted small">MP3, WAV, M4A, OGG, WEBM — ১০–৩০ সেকেন্ড</div>
+        </label>
+      </div>
+      <div class="sample-preview" id="samplePreview" hidden>
+        <audio id="sampleAudio" controls></audio>
+        <span class="badge" id="sampleDur"></span>
+        <button class="btn btn-primary btn-sm" id="nextStep" hidden>পরের ধাপ →</button>
+      </div>
+      <div class="form-grid one">
+        <label>ভয়েসের নাম<input id="voiceName" placeholder="যেমন: সাকিবের কণ্ঠ" /></label>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="consent" />
+        <span>আমি নিশ্চিত করছি এটা আমার নিজের কণ্ঠ, অথবা যার কণ্ঠ তার অনুমতি আছে।</span>
+      </label>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close>বাতিল</button>
+        <button class="btn btn-primary" id="saveVoiceBtn" disabled>
+          <span class="btn-text">কণ্ঠ ক্লোন করুন</span><span class="spinner"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== Google voice picker ========== -->
+  <div class="modal" id="gModal" hidden>
+    <div class="modal-card wide">
+      <button class="x" data-close aria-label="Close">✕</button>
+      <h2>Google-এর কণ্ঠ</h2>
+      <p class="hint">▶ চেপে বাংলায় শুনে দেখুন, পছন্দ হলে যোগ করুন। প্রতিটা কণ্ঠ বাংলা বলতে পারে।</p>
+      <div class="seg" id="gFilter" data-v="all">
+        <button data-v="all" class="on">সব</button><button data-v="নারী">নারী</button><button data-v="পুরুষ">পুরুষ</button>
+      </div>
+      <ul class="g-list" id="gList"></ul>
+      <div class="modal-foot"><button class="btn btn-primary" data-close>শেষ</button></div>
+    </div>
+  </div>
+
+  <!-- ========== Accounts modal ========== -->
+  <div class="modal" id="accModal" hidden>
+    <div class="modal-card wide">
+      <button class="x" data-close aria-label="Close">✕</button>
+      <h2>🔑 অ্যাকাউন্ট</h2>
+      <p class="hint">যত খুশি অ্যাকাউন্ট (API key) নাম দিয়ে রাখুন, যখন যেটা দরকার সেটা চালু করুন। সব key শুধু এই ব্রাউজারে থাকে — সরাসরি Anthropic / Google-এ যায়, আর কোথাও না।</p>
+      <div class="acc-grid" id="accBody"></div>
+      <div class="modal-foot"><button class="btn btn-primary" data-close>শেষ</button></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="normalize.js"></script>
+  <script src="mood.js"></script>
+  <script src="accounts.js"></script>
+  <script src="app.js"></script>
+  <script src="chat.js"></script>
+</body>
+</html>

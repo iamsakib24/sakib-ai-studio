@@ -3,369 +3,387 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sakib AI Studio — বাংলা ভয়েস ক্লোন ও টেক্সট টু স্পিচ</title>
-  <meta name="description" content="Sakib AI Studio — নিজের কণ্ঠ ক্লোন করে বাংলা লেখাকে স্বাভাবিক বিরতিসহ অডিওতে রূপান্তর করুন।" />
-  <meta name="theme-color" content="#0e4d3a" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4d3a'/%3E%3Cg fill='%23f6d9a1'%3E%3Crect x='6' y='13' width='3' height='6' rx='1.5'/%3E%3Crect x='11' y='9' width='3' height='14' rx='1.5'/%3E%3Crect x='16' y='6' width='3' height='20' rx='1.5'/%3E%3Crect x='21' y='10' width='3' height='12' rx='1.5'/%3E%3C/g%3E%3C/svg%3E" />
+  <title>Sakib AI Studio — Claude · Gemini · AI Studio</title>
+  <meta name="description" content="Sakib AI Studio — Claude, Gemini আর Google AI Studio এক জায়গা থেকে।" />
+  <meta name="theme-color" content="#0b1020" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff8a5b'/%3E%3Cstop offset='.5' stop-color='%23a66cff'/%3E%3Cstop offset='1' stop-color='%2314c8a8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Crect x='7' y='13' width='3' height='6' rx='1.5'/%3E%3Crect x='12' y='9' width='3' height='14' rx='1.5'/%3E%3Crect x='17' y='6' width='3' height='20' rx='1.5'/%3E%3Crect x='22' y='11' width='3' height='10' rx='1.5'/%3E%3C/g%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@600;800&family=Fraunces:opsz,wght@9..144,700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0b1020; --card: rgba(255, 255, 255, .06); --line: rgba(255, 255, 255, .12);
+      --ink: #f3f5ff; --ink2: #b8c0e0; --muted: #7d87ad;
+      --claude: linear-gradient(135deg, #ffb36b 0%, #ff7a59 45%, #e2456b 100%);
+      --gemini: linear-gradient(135deg, #4f8cff 0%, #8b6cff 50%, #ff6fb1 100%);
+      --studio: linear-gradient(135deg, #14c8a8 0%, #0ea5e9 55%, #6366f1 100%);
+      --font: "Hind Siliguri", system-ui, sans-serif; --latin: "Plus Jakarta Sans", "Hind Siliguri", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      font-family: var(--font); color: var(--ink); background: var(--bg); min-height: 100vh; font-size: 15.5px; line-height: 1.6;
+      background-image:
+        radial-gradient(700px 420px at 8% -5%, rgba(255, 122, 89, .28), transparent 60%),
+        radial-gradient(760px 480px at 55% -12%, rgba(139, 108, 255, .30), transparent 60%),
+        radial-gradient(700px 460px at 100% 10%, rgba(20, 200, 168, .24), transparent 60%),
+        radial-gradient(900px 600px at 50% 120%, rgba(79, 140, 255, .18), transparent 60%);
+      background-attachment: fixed;
+    }
+    button, input, textarea { font: inherit; color: inherit; }
+    a { color: inherit; }
+    [hidden] { display: none !important; }
+    .wrap { max-width: 1240px; margin: 0 auto; padding: 0 24px; }
+
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 26px 0 8px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .logo { width: 48px; height: 48px; border-radius: 15px; background: conic-gradient(from 200deg, #ff8a5b, #a66cff, #4f8cff, #14c8a8, #ff8a5b); display: grid; place-items: center; box-shadow: 0 10px 30px -8px rgba(166, 108, 255, .7); }
+    .logo svg { width: 26px; fill: #fff; }
+    .brand-name { font-family: var(--latin); font-weight: 800; font-size: 24px; letter-spacing: -.02em; line-height: 1.1; }
+    .brand-name span { background: var(--gemini); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .brand-sub { color: var(--ink2); font-size: 13px; }
+    .clock { text-align: right; }
+    .clock b { font-family: var(--latin); font-size: 26px; font-weight: 700; }
+    .clock div { color: var(--ink2); font-size: 13px; }
+
+    .hero { margin: 26px 0 22px; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .hero h1 { margin: 0; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.25; font-weight: 700; }
+    .hero h1 em { font-style: normal; background: linear-gradient(90deg, #ffb36b, #ff6fb1, #8b6cff, #14c8a8); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .hero p { margin: 6px 0 0; color: var(--ink2); }
+    .tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
+    .seg button { border: 0; background: transparent; padding: 7px 14px; border-radius: 9px; cursor: pointer; color: var(--ink2); font-size: 13.5px; font-weight: 600; }
+    .seg button.on { background: rgba(255, 255, 255, .14); color: var(--ink); }
+
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 9px 16px; border-radius: 12px; font-weight: 600; cursor: pointer; text-decoration: none; transition: transform .15s, background .15s, border-color .15s, filter .15s; font-size: 14.5px; }
+    .btn:hover { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .25); transform: translateY(-1px); }
+    .btn.rainbow { border: 0; background: linear-gradient(90deg, #ff7a59, #8b6cff, #14c8a8); box-shadow: 0 10px 30px -10px rgba(139, 108, 255, .8); }
+    .btn.sm { padding: 6px 11px; font-size: 13px; border-radius: 10px; }
+    .btn.danger:hover { border-color: #ff6b81; color: #ffb3bf; }
+
+    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+    .card { position: relative; border-radius: 26px; background: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.035)); border: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; backdrop-filter: blur(12px); transition: transform .2s, box-shadow .2s, border-color .2s; }
+    .card:hover { transform: translateY(-4px); border-color: rgba(255,255,255,.22); box-shadow: 0 30px 60px -30px var(--glow); }
+    .card[data-k=claude] { --grad: var(--claude); --glow: rgba(255, 122, 89, .8); --acc: #ff8a5b; }
+    .card[data-k=gemini] { --grad: var(--gemini); --glow: rgba(139, 108, 255, .8); --acc: #8b6cff; }
+    .card[data-k=studio] { --grad: var(--studio); --glow: rgba(20, 200, 168, .7); --acc: #14c8a8; }
+    .card-top { background: var(--grad); padding: 22px 22px 20px; position: relative; overflow: hidden; }
+    .card-top::after { content: ""; position: absolute; width: 220px; height: 220px; right: -60px; top: -90px; border-radius: 50%; background: rgba(255,255,255,.16); }
+    .card-top::before { content: ""; position: absolute; width: 120px; height: 120px; right: 60px; bottom: -70px; border-radius: 50%; background: rgba(255,255,255,.10); }
+    .num { position: absolute; right: 18px; top: 14px; font-family: var(--latin); font-weight: 800; font-size: 13px; background: rgba(0,0,0,.22); padding: 2px 9px; border-radius: 99px; z-index: 1; }
+    .icon { width: 54px; height: 54px; border-radius: 16px; background: rgba(255,255,255,.22); display: grid; place-items: center; font-size: 28px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); position: relative; z-index: 1; }
+    .card-top h2 { margin: 14px 0 2px; font-family: var(--latin); font-size: 26px; font-weight: 800; letter-spacing: -.02em; position: relative; z-index: 1; }
+    .card-top p { margin: 0; font-size: 14px; color: rgba(255,255,255,.9); position: relative; z-index: 1; }
+    .card-body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+    .open { width: 100%; padding: 13px 16px; font-size: 16px; border: 0; background: var(--grad); box-shadow: 0 12px 28px -14px var(--glow); }
+    .open:hover { background: var(--grad); filter: brightness(1.08); }
+    .label { font-size: 12.5px; color: var(--muted); font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+    .label span { font-weight: 400; font-size: 11.5px; }
+    .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .acts .btn { font-size: 13.5px; padding: 8px 10px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px 5px 6px; border-radius: 99px; border: 1px solid var(--line); background: rgba(255,255,255,.05); cursor: pointer; font-size: 13px; max-width: 100%; }
+    .chip .av { width: 22px; height: 22px; border-radius: 50%; background: var(--grad); display: grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; }
+    .chip .em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip.on { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 24%, transparent); }
+    .chip .x { opacity: .5; border: 0; background: none; cursor: pointer; padding: 0 2px; font-size: 12px; }
+    .chip .x:hover { opacity: 1; }
+    .chip.add { border-style: dashed; color: var(--ink2); padding-left: 10px; }
+    .add-row { display: flex; gap: 6px; margin-top: 8px; flex-basis: 100%; }
+    .add-row input { flex: 1; min-width: 0; background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; font-size: 13.5px; outline: 0; }
+    .add-row input:focus { border-color: var(--acc); }
+    .tip { font-size: 12.5px; color: var(--muted); margin: 0; }
+    .last { font-size: 12px; color: var(--muted); margin-top: auto; }
+
+    .notes { margin: 22px 0 10px; border-radius: 22px; border: 1px solid var(--line); background: var(--card); padding: 16px 18px; }
+    .notes-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+    .notes h3 { margin: 0; font-size: 16px; }
+    .notes h3 small { color: var(--muted); font-weight: 400; }
+    .notes textarea { width: 100%; min-height: 110px; resize: vertical; background: rgba(0,0,0,.22); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; outline: 0; font-size: 15px; line-height: 1.7; }
+    .notes textarea:focus { border-color: rgba(166, 108, 255, .7); }
+
+    footer { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0 34px; }
+    footer a { color: var(--ink2); }
+    .kbd { font-family: var(--latin); font-size: 11.5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 0 6px; color: var(--ink2); }
+    .toast { position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px); background: #fff; color: #111; padding: 10px 18px; border-radius: 12px; font-weight: 600; opacity: 0; pointer-events: none; transition: .25s; box-shadow: 0 20px 40px -10px rgba(0,0,0,.5); z-index: 9; max-width: calc(100% - 32px); text-align: center; }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    @media (max-width: 980px) { .cards { grid-template-columns: 1fr; max-width: 560px; margin: 0 auto; } .notes { max-width: 560px; margin-left: auto; margin-right: auto; } }
+    @media (max-width: 560px) { .wrap { padding: 0 14px; } .clock { display: none; } .hero { margin-top: 14px; } }
+  </style>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 32 32"><rect x="3" y="12" width="3" height="8" rx="1.5"/><rect x="9" y="7" width="3" height="18" rx="1.5"/><rect x="15" y="3" width="3" height="26" rx="1.5"/><rect x="21" y="9" width="3" height="14" rx="1.5"/><rect x="27" y="13" width="3" height="6" rx="1.5"/></svg>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo"><svg viewBox="0 0 32 32"><rect x="5" y="12" width="3" height="8" rx="1.5"/><rect x="11" y="7" width="3" height="18" rx="1.5"/><rect x="17" y="3" width="3" height="26" rx="1.5"/><rect x="23" y="9" width="3" height="14" rx="1.5"/></svg></div>
+        <div>
+          <div class="brand-name">Sakib <span>AI</span> Studio</div>
+          <div class="brand-sub">আমার সব AI — এক জায়গায়</div>
+        </div>
       </div>
+      <div class="clock"><b id="time">--:--</b><div id="date"></div></div>
+    </header>
+
+    <section class="hero">
       <div>
-        <div class="brand-name">Sakib <span>AI</span> Studio</div>
-        <div class="brand-sub">বাংলা ভয়েস ক্লোন · টেক্সট টু স্পিচ</div>
+        <h1><span id="greet">স্বাগতম</span>, <em>সাকিব</em> 👋</h1>
+        <p>আজ কোনটা দিয়ে শুরু করবেন? কার্ডে চাপুন, অথবা কিবোর্ডে <span class="kbd">1</span> <span class="kbd">2</span> <span class="kbd">3</span></p>
       </div>
-    </div>
-    <div class="top-right">
-      <div class="status" id="engineStatus"></div>
-      <button class="btn btn-ghost btn-sm" id="openSettings">⚙ সেটিংস</button>
-    </div>
-  </header>
-
-  <main class="layout">
-    <!-- ========== Sidebar ========== -->
-    <aside class="panel voices">
-      <div class="panel-head">
-        <h2>আমার ভয়েস</h2>
-        <button class="btn btn-primary btn-sm" id="openClone">＋ নতুন ভয়েস</button>
-      </div>
-      <p class="hint">৩০ সেকেন্ডের পরিষ্কার রেকর্ডিং দিন — আপনার কণ্ঠ ক্লোন হয়ে যাবে।</p>
-      <ul class="voice-list" id="voiceList"></ul>
-      <div class="empty" id="voiceEmpty">
-        <div class="empty-icon">🎙️</div>
-        <p>এখনো কোনো ভয়েস নেই</p>
-        <button class="btn btn-ghost btn-sm" id="emptyClone">প্রথম ভয়েস ক্লোন করুন</button>
-      </div>
-      <button class="link-btn" id="syncVoices">↻ অন্য ডিভাইসের ভয়েস আনুন</button>
-
-      <div class="panel-head mt"><h2>সাম্প্রতিক অডিও</h2></div>
-      <ul class="history" id="historyList"></ul>
-    </aside>
-
-    <!-- ========== Main ========== -->
-    <section class="main-col">
-      <div class="panel editor">
-        <div class="editor-head">
-          <input class="title-input" id="titleInput" placeholder="শিরোনাম (ঐচ্ছিক)" />
-          <div class="toolbar">
-            <button class="chip magic" id="autoBtn" title="লেখা গল্পের মতো সাজিয়ে দেবে">✨ অটো সাজাও</button>
-            <button class="chip" id="undoBtn" hidden title="সাজানোর আগের লেখা ফিরিয়ে আনুন">↶ আগেরটা</button>
-            <span class="tb-sep"></span>
-            <span class="tb-label">বিরতি যোগ করুন</span>
-            <button class="chip" data-insert="[থামো 0.5]">০.৫ সে</button>
-            <button class="chip" data-insert="[থামো 1]">১ সে</button>
-            <button class="chip" data-insert="[থামো 2]">২ সে</button>
-            <button class="chip" data-insert="...">…</button>
-            <span class="tb-sep"></span>
-            <span class="tb-label">আবেগ</span>
-            <button class="chip emo" data-insert="[আনন্দ]" title="আনন্দ — এরপরের লাইনগুলো খুশিতে">😄</button>
-            <button class="chip emo" data-insert="[দুঃখ]" title="দুঃখ — এরপরের লাইনগুলো কষ্টে">😢</button>
-            <button class="chip emo" data-insert="[ভয়]" title="ভয়/রহস্য">😨</button>
-            <button class="chip emo" data-insert="[রাগ]" title="রাগ">😠</button>
-            <button class="chip emo" data-insert="[অবাক]" title="অবাক">😲</button>
-            <button class="chip emo" data-insert="[ফিসফিস]" title="ফিসফিস">🤫</button>
-            <button class="chip emo" data-insert="[শান্ত]" title="শান্ত/মমতা">😌</button>
-            <button class="chip emo" data-insert="[স্বাভাবিক]" title="স্বাভাবিক — আবেগ বন্ধ">😐</button>
-          </div>
+      <div class="tools">
+        <div class="seg" id="modeSeg" title="কীভাবে খুলবে">
+          <button data-v="tab">🗂️ নতুন ট্যাবে</button>
+          <button data-v="win">🪟 আলাদা উইন্ডোতে</button>
         </div>
-        <textarea id="textInput" spellcheck="false" placeholder="এখানে বাংলা লেখা দিন…&#10;&#10;যেমন: আসসালামু আলাইকুম। আজ আমি আপনাদের একটি গল্প শোনাবো। গল্পটা শুরু হয়েছিল এক বৃষ্টির সন্ধ্যায়…"></textarea>
-        <div class="editor-foot">
-          <span id="charCount">০</span>
-          <span class="muted">টিপ: <code>[থামো 1.5]</code> লিখলে ঠিক ১.৫ সেকেন্ড থামবে · <code>[দুঃখ]</code> লিখলে প্যারার বাকিটা দুঃখে বলবে</span>
-        </div>
-      </div>
-
-      <div class="panel style-panel">
-        <div class="panel-head">
-          <h2>🎙️ বলার স্টাইল <small class="muted" id="styleDetected"></small></h2>
-          <label class="switch tight">
-            <input type="checkbox" id="studioToggle" checked />
-            <span class="track"><span class="thumb"></span></span>
-            <span>🎚️ স্টুডিও সাউন্ড</span>
-          </label>
-        </div>
-        <div class="style-chips" id="styleChips">
-          <button data-v="auto" class="on"><b>🎯 অটো</b><small>লেখা দেখে নিজেই বাছবে</small></button>
-          <button data-v="story"><b>📖 গল্প</b><small>প্রাণবন্ত, সংলাপে ভাব</small></button>
-          <button data-v="audiobook"><b>🎧 অডিওবুক</b><small>ধীর, উষ্ণ, শান্ত</small></button>
-          <button data-v="news"><b>📰 খবর</b><small>স্পষ্ট, স্থির, দ্রুত</small></button>
-          <button data-v="talk"><b>💬 স্বাভাবিক</b><small>গল্পগুজবের মতো</small></button>
-          <button data-v="drama"><b>🎭 নাটকীয়</b><small>বেশি আবেগ, লম্বা বিরতি</small></button>
-        </div>
-        <div class="mood-bar">
-          <label class="switch tight">
-            <input type="checkbox" id="moodToggle" checked />
-            <span class="track"><span class="thumb"></span></span>
-            <span>🎭 অটো আবেগ <small class="muted">— প্রতিটা লাইন পড়ে বুঝবে আনন্দ, দুঃখ, ভয়, রাগ, অবাক, ফিসফিস না শান্ত</small></span>
-          </label>
-          <div class="seg" id="moodLevel">
-            <button data-v="low">হালকা</button>
-            <button data-v="mid" class="on">মাঝারি</button>
-            <button data-v="high">বেশি</button>
-          </div>
-        </div>
-        <p class="mood-note" id="moodNote" hidden>
-          💡 ফ্রি ইঞ্জিন কণ্ঠের আবেগ নেয় আপনার রেকর্ডিং থেকে। এখন শুধু গতি, বিরতি আর জোর বদলে আবেগ আনছে —
-          <b>আসল কান্না, ভয়, রাগের সুর</b> পেতে প্রতিটা আবেগে ১০ সেকেন্ড করে রেকর্ড দিন।
-          <button class="btn btn-ghost btn-sm" id="moodNoteBtn">🎭 আবেগের নমুনা রেকর্ড করুন</button>
-        </p>
-      </div>
-
-      <div class="grid-2">
-        <div class="panel">
-          <div class="panel-head">
-            <h2>বিরতি (Pause)</h2>
-            <div class="seg" id="modeSeg">
-              <button data-v="auto" class="on">অটো</button>
-              <button data-v="custom">কাস্টম</button>
-            </div>
-          </div>
-          <div id="autoBox">
-            <p class="hint">দাঁড়ি, কমা, প্রশ্নবোধক, নতুন প্যারা দেখে নিজে থেকেই বুঝে নেবে কোথায় কতক্ষণ থামতে হবে।</p>
-            <label class="field-label">বলার গতি</label>
-            <div class="seg wide" id="paceSeg">
-              <button data-v="slow">ধীর</button>
-              <button data-v="normal" class="on">স্বাভাবিক</button>
-              <button data-v="fast">দ্রুত</button>
-            </div>
-          </div>
-          <div id="customBox" hidden>
-            <div class="slider-row" data-k="sentence"><span>দাঁড়ি ( । )</span><input type="range" min="0" max="3" step="0.05" value="0.55"><output>0.55s</output></div>
-            <div class="slider-row" data-k="question"><span>প্রশ্ন ( ? )</span><input type="range" min="0" max="3" step="0.05" value="0.65"><output>0.65s</output></div>
-            <div class="slider-row" data-k="exclaim"><span>বিস্ময় ( ! )</span><input type="range" min="0" max="3" step="0.05" value="0.6"><output>0.6s</output></div>
-            <div class="slider-row" data-k="comma"><span>কমা ( , )</span><input type="range" min="0" max="2" step="0.05" value="0.22"><output>0.22s</output></div>
-            <div class="slider-row" data-k="ellipsis"><span>ডট ( … )</span><input type="range" min="0" max="3" step="0.05" value="0.6"><output>0.6s</output></div>
-            <div class="slider-row" data-k="paragraph"><span>নতুন প্যারা</span><input type="range" min="0" max="4" step="0.05" value="1"><output>1s</output></div>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="expressive" checked />
-            <span class="track"><span class="thumb"></span></span>
-            <span>গল্পের মতো ভাব <small class="muted">(সংলাপ, প্রশ্ন, রহস্যে গতি বদলায়)</small></span>
-          </label>
-          <label class="switch">
-            <input type="checkbox" id="autoPaste" />
-            <span class="track"><span class="thumb"></span></span>
-            <span>পেস্ট করলেই অটো সাজাও</span>
-          </label>
-          <label class="switch">
-            <input type="checkbox" id="splitCommas" />
-            <span class="track"><span class="thumb"></span></span>
-            <span>কমা-তেও আলাদা করে থামো</span>
-          </label>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head"><h2>কণ্ঠের সেটিং</h2></div>
-          <div class="slider-row v" data-s="stability"><span>স্থিরতা <small>কম = বেশি আবেগ</small></span><input type="range" min="0" max="1" step="0.05" value="0.5"><output>0.50</output></div>
-          <div class="slider-row v" data-s="similarity"><span>মিল <small>আসল কণ্ঠের কাছাকাছি</small></span><input type="range" min="0" max="1" step="0.05" value="0.85"><output>0.85</output></div>
-          <div class="slider-row v" data-s="style"><span>স্টাইল <small>নাটকীয়তা</small></span><input type="range" min="0" max="1" step="0.05" value="0"><output>0.00</output></div>
-          <div class="slider-row v" data-s="speed"><span>গতি</span><input type="range" min="0.7" max="1.2" step="0.05" value="1"><output>1.00</output></div>
-          <div id="verifyRow" class="quality-box" hidden>
-            <label class="field-label">⚡ গতি বনাম মান <small class="muted">(ফ্রি ইঞ্জিন)</small></label>
-            <div class="seg wide" id="qualitySeg">
-              <button data-v="fast">⚡ দ্রুত</button>
-              <button data-v="balance" class="on">⚖️ ব্যালান্স</button>
-              <button data-v="best">💎 সেরা</button>
-            </div>
-            <p class="hint small" id="qualityHint"></p>
-          </div>
-          <p class="hint small" id="settingsNote" hidden>ফ্রি ইঞ্জিনে শুধু <b>গতি</b> কাজ করে — বাকি ঢং আপনার রেকর্ডিং থেকেই আসে।</p>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head"><h2>বিরতির ম্যাপ <small class="muted" id="mapStats"></small></h2></div>
-        <div class="pause-map" id="pauseMap"><span class="muted">লেখা দিলে এখানে দেখাবে কোথায় কতক্ষণ থামবে।</span></div>
-      </div>
-
-      <div class="generate-bar">
-        <div class="selected-voice" id="selectedVoice">কোনো ভয়েস সিলেক্ট করা হয়নি</div>
-        <div class="gen-right">
-          <div class="progress" id="genProgress" hidden><div class="progress-fill" id="genFill"></div></div>
-          <button class="btn btn-primary btn-lg" id="generateBtn">
-            <span class="btn-text">অডিও তৈরি করুন</span>
-            <span class="spinner"></span>
-          </button>
-        </div>
-      </div>
-
-      <div class="panel output" id="outputPanel" hidden>
-        <div class="panel-head">
-          <h2 id="outTitle">আউটপুট</h2>
-          <div class="dl">
-            <button class="btn btn-ghost btn-sm" id="dlMp3">⬇ MP3</button>
-            <a class="btn btn-ghost btn-sm" id="dlWav" download>⬇ WAV</a>
-          </div>
-        </div>
-        <div class="player">
-          <button class="play" id="playBtn" aria-label="Play">
-            <svg class="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-            <svg class="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
-          </button>
-          <div class="wave-wrap"><canvas id="waveCanvas"></canvas></div>
-          <div class="time mono" id="timeLabel">0:00 / 0:00</div>
-        </div>
-        <div class="transcript" id="transcript"></div>
-        <audio id="audio" preload="auto"></audio>
+        <button class="btn rainbow" id="openAll">✦ তিনটাই পাশাপাশি খুলুন</button>
       </div>
     </section>
-  </main>
 
-  <footer class="footer">
-    © <span id="year"></span> <b>Sakib AI Studio</b> · তৈরি করেছেন MD Sakib Al Hasan · Free engine: IndicF5 (AI4Bharat)
-  </footer>
-
-  <!-- ========== Clone modal ========== -->
-  <div class="modal" id="cloneModal" hidden>
-    <div class="modal-card">
-      <button class="x" data-close aria-label="Close">✕</button>
-      <h2>নতুন ভয়েস ক্লোন</h2>
-      <span class="badge" id="cloneEngine"></span>
-      <p class="hint" style="margin-top:8px">শান্ত ঘরে, মাইক থেকে এক হাত দূরে, স্বাভাবিকভাবে ২০–৩০ সেকেন্ড কথা বলুন।</p>
-      <div class="seg wide" id="srcSeg">
-        <button data-v="record" class="on">🎙️ রেকর্ড করুন</button>
-        <button data-v="upload">📁 ফাইল আপলোড</button>
-      </div>
-      <div id="recordBox" class="src-box">
-        <div class="script">
-          <div class="script-label" id="scriptLabel">এটা পড়ে শোনান</div>
-          <p id="readScript" data-full="আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। ছোটবেলায় আমি নদীর ধারে বসে গল্পের বই পড়তে ভালোবাসতাম। এখন আমি প্রযুক্তি নিয়ে কাজ করি, আর নতুন কিছু শিখতে আমার সবসময়ই আগ্রহ। আপনি কি জানেন, ভালো একটি গল্প মানুষের মন বদলে দিতে পারে? তাই আসুন, আমরা সবাই মিলে সুন্দর গল্প বলি।" data-short="আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। তুমি কি আমার সাথে একটু হাঁটতে যাবে?">আমি আমার নিজের কণ্ঠে এই লেখাটি পড়ছি। আজকের আবহাওয়া বেশ সুন্দর, আকাশে হালকা মেঘ আর মৃদু বাতাস বইছে। ছোটবেলায় আমি নদীর ধারে বসে গল্পের বই পড়তে ভালোবাসতাম। এখন আমি প্রযুক্তি নিয়ে কাজ করি, আর নতুন কিছু শিখতে আমার সবসময়ই আগ্রহ। আপনি কি জানেন, ভালো একটি গল্প মানুষের মন বদলে দিতে পারে? তাই আসুন, আমরা সবাই মিলে সুন্দর গল্প বলি।</p>
+    <main class="cards">
+      <article class="card" data-k="claude">
+        <div class="card-top">
+          <span class="num">১</span>
+          <div class="icon">✍️</div>
+          <h2>Claude</h2>
+          <p>গল্প, স্ক্রিপ্ট, লেখা — আপনার Pro অ্যাকাউন্টে</p>
         </div>
-        <div class="rec-row">
-          <button class="rec-btn" id="recBtn">
-            <svg viewBox="0 0 120 120" class="ring"><circle cx="60" cy="60" r="54" class="ring-bg"/><circle cx="60" cy="60" r="54" class="ring-fg" id="ringFg"/></svg>
-            <span class="rec-dot"></span>
-          </button>
-          <div class="rec-info">
-            <div class="rec-time mono" id="recTime">0:00 / 0:30</div>
-            <canvas id="liveWave" width="360" height="56"></canvas>
-            <div class="muted small" id="recHint">লাল বাটনে চাপ দিয়ে শুরু করুন</div>
+        <div class="card-body">
+          <button class="btn open" data-go="claude-new">Claude খুলুন ↗</button>
+          <div class="acts">
+            <button class="btn" data-go="claude-login">🔐 লগইন</button>
+            <button class="btn danger" data-go="claude-logout">⏻ লগআউট</button>
+            <button class="btn" data-go="claude-projects">📁 প্রজেক্ট</button>
+            <button class="btn" data-go="claude-recents">🕘 আগের চ্যাট</button>
           </div>
-        </div>
-      </div>
-      <div id="uploadBox" class="src-box" hidden>
-        <label class="drop" id="drop">
-          <input type="file" id="fileInput" accept="audio/*,video/*" hidden />
-          <div class="drop-icon">⤒</div>
-          <div><b>ফাইল টেনে আনুন</b> বা ক্লিক করুন</div>
-          <div class="muted small">MP3, WAV, M4A, OGG, WEBM — ৩০ সেকেন্ড যথেষ্ট</div>
-        </label>
-      </div>
-      <label class="full" id="refTextWrap" hidden>রেকর্ডিংয়ে যা বলেছেন হুবহু লিখুন <small class="muted">(ঐচ্ছিক — দিলে ক্লোন অনেক ভালো হয়; খালি রাখলে নিজে শুনে লিখে নেবে)</small>
-        <textarea id="refTextInput" rows="2"></textarea>
-      </label>
-      <div class="sample-preview" id="samplePreview" hidden>
-        <audio id="sampleAudio" controls></audio>
-        <span class="badge" id="sampleDur"></span>
-      </div>
-      <div class="form-grid one">
-        <label>ভয়েসের নাম<input id="voiceName" placeholder="যেমন: সাকিবের কণ্ঠ" /></label>
-      </div>
-      <label class="switch" id="denoiseRow">
-        <input type="checkbox" id="denoise" checked />
-        <span class="track"><span class="thumb"></span></span>
-        <span>ব্যাকগ্রাউন্ড নয়েজ সরাও</span>
-      </label>
-      <label class="check">
-        <input type="checkbox" id="consent" />
-        <span>আমি নিশ্চিত করছি এটা আমার নিজের কণ্ঠ, অথবা যার কণ্ঠ তার অনুমতি আছে।</span>
-      </label>
-      <div class="modal-foot">
-        <button class="btn btn-ghost" data-close>বাতিল</button>
-        <button class="btn btn-primary" id="saveVoiceBtn" disabled>
-          <span class="btn-text">ভয়েস ক্লোন করুন</span><span class="spinner"></span>
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ========== Mood samples modal ========== -->
-  <div class="modal" id="moodModal" hidden>
-    <div class="modal-card wide">
-      <button class="x" data-close aria-label="Close">✕</button>
-      <h2>🎭 আবেগের নমুনা</h2>
-      <span class="badge" id="moodVoiceName"></span> <span class="badge" id="moodCount"></span>
-      <p class="hint" style="margin-top:10px">ফ্রি ইঞ্জিন রেকর্ডিং শুনে শুধু কণ্ঠ না, <b>বলার ভাবও</b> নকল করে। তাই প্রতিটা আবেগে লেখাটা <b>সেই ভাব নিয়ে হুবহু</b> পড়ুন (৮–১২ সেকেন্ড)।
-        গল্পে যে লাইনে যে আবেগ আসবে, সেই রেকর্ডিং দিয়েই বলবে। সবগুলো লাগবে না — যেগুলো আপনার গল্পে বেশি আসে সেগুলো দিন।</p>
-      <ul class="mood-list" id="moodList"></ul>
-      <input type="file" id="moodFile" accept="audio/*,video/*" hidden />
-      <div class="modal-foot"><button class="btn btn-primary" data-close>শেষ</button></div>
-    </div>
-  </div>
-
-  <!-- ========== Settings modal ========== -->
-  <div class="modal" id="settingsModal" hidden>
-    <div class="modal-card narrow">
-      <button class="x" data-close aria-label="Close">✕</button>
-      <h2>সেটিংস</h2>
-      <p class="hint">কোন ইঞ্জিন দিয়ে কণ্ঠ তৈরি হবে বেছে নিন।</p>
-      <div class="seg wide" id="engineSeg">
-        <button data-v="free" class="on">♾️ ফ্রি ইঞ্জিন (আনলিমিটেড)</button>
-        <button data-v="elevenlabs">ElevenLabs</button>
-      </div>
-
-      <div id="freeSettings">
-        <p class="hint">নিজের PC বা Google Colab-এ চালানো <b>Sakib Free Engine</b> — কোনো লিমিট নেই, কোনো টাকা লাগে না। Colab চালালে যে লিংক দেয় সেটা এখানে দিন।</p>
-        <div class="form-grid one">
-          <label>সার্ভার লিংক
-            <input id="serverInput" placeholder="https://…modal.run  বা  https://…trycloudflare.com" autocomplete="off" />
-          </label>
-          <label>Access key <small class="muted">(Colab দিলে লাগবে)</small>
-            <input id="accessInput" type="password" placeholder="ঐচ্ছিক" autocomplete="off" />
-          </label>
-        </div>
-        <div class="key-status" id="freeStatus"></div>
-        <ol class="steps">
-          <li><b>Colab:</b> <code>free-engine/Sakib_AI_Studio_Free_Engine.ipynb</code> Colab-এ খুলে ▶ Run all — শেষে লিংক দেবে</li>
-          <li><b>Modal (স্থায়ী লিংক, Colab লাগে না):</b> <code>free-engine/modal_app.py</code> deploy করুন → লিংক <code>https://…modal.run</code></li>
-          <li><b>নিজের PC (NVIDIA GPU):</b> <code>free-engine/start-free-engine.bat</code> চালান → লিংক <code>http://localhost:8000</code></li>
-        </ol>
-        <div class="modal-foot">
-          <button class="btn btn-primary" id="saveFree"><span class="btn-text">সেভ ও সংযোগ</span><span class="spinner"></span></button>
-        </div>
-      </div>
-
-      <div id="elSettings" hidden>
-      <p class="hint">ElevenLabs-এ প্রতি মাসে লিমিট আছে। আপনার API key শুধু এই ব্রাউজারেই সেভ থাকে।</p>
-      <div class="form-grid one">
-        <label>ElevenLabs API Key
-          <div class="key-row">
-            <input id="apiKeyInput" type="password" placeholder="sk_..." autocomplete="off" />
-            <button class="btn btn-ghost btn-sm" id="toggleKey" type="button">দেখাও</button>
+          <div>
+            <div class="label">আমার Claude অ্যাকাউন্ট <span>চাপলে ইমেইল কপি হয়ে লগইন পেজ খুলবে</span></div>
+            <div class="chips" id="chips-claude"></div>
+            <div class="add-row" id="add-claude" hidden><input type="email" placeholder="ইমেইল লিখে Enter চাপুন" /><button class="btn sm">যোগ</button></div>
           </div>
-        </label>
-        <label>মডেল
-          <select id="modelSelect">
-            <option value="eleven_v4">eleven_v4 — সেরা কোয়ালিটি</option>
-            <option value="eleven_v4_turbo">eleven_v4_turbo — দ্রুত</option>
-            <option value="eleven_v3">eleven_v3 — আবেগ ট্যাগ ([sad], [whispers]…) সহ</option>
-          </select>
-        </label>
-      </div>
-      <div class="key-status" id="keyStatus"></div>
-      <ol class="steps">
-        <li><a href="https://elevenlabs.io" target="_blank" rel="noopener">elevenlabs.io</a>-এ অ্যাকাউন্ট খুলুন</li>
-        <li>Profile → <b>API Keys</b> → নতুন key তৈরি করুন</li>
-        <li>এখানে পেস্ট করে <b>সেভ ও যাচাই</b> চাপুন</li>
-      </ol>
-      <div class="modal-foot">
-        <button class="btn btn-ghost" id="clearKey">Key মুছুন</button>
-        <button class="btn btn-primary" id="saveKey"><span class="btn-text">সেভ ও যাচাই</span><span class="spinner"></span></button>
-      </div>
-      </div>
-    </div>
-  </div>
+          <p class="tip">💡 অন্য অ্যাকাউন্টে যেতে: লগআউট → লগইন। দুটো অ্যাকাউন্ট একসাথে চালাতে Chrome-এ আলাদা প্রোফাইল ব্যবহার করুন।</p>
+          <div class="last" id="last-claude"></div>
+        </div>
+      </article>
 
+      <article class="card" data-k="gemini">
+        <div class="card-top">
+          <span class="num">২</span>
+          <div class="icon">✨</div>
+          <h2>Gemini</h2>
+          <p>যে Google অ্যাকাউন্টে ইচ্ছা — বেছে নিয়ে খুলুন</p>
+        </div>
+        <div class="card-body">
+          <button class="btn open" data-go="gemini">Gemini খুলুন ↗</button>
+          <div class="acts">
+            <button class="btn" data-go="g-choose-gemini">👥 অ্যাকাউন্ট বাছুন</button>
+            <button class="btn" data-go="g-add-gemini">➕ নতুন অ্যাকাউন্ট</button>
+            <button class="btn" data-go="gemini-new">💬 নতুন চ্যাট</button>
+            <button class="btn danger" data-go="g-logout">⏻ লগআউট</button>
+          </div>
+          <div>
+            <div class="label">আমার Google অ্যাকাউন্ট <span>যেটা বাছবেন সেটায় খুলবে</span></div>
+            <div class="chips" data-glist></div>
+          </div>
+          <div class="last" id="last-gemini"></div>
+        </div>
+      </article>
+
+      <article class="card" data-k="studio">
+        <div class="card-top">
+          <span class="num">৩</span>
+          <div class="icon">🧪</div>
+          <h2>AI Studio</h2>
+          <p>Google AI Studio — ভয়েস, চ্যাট, API key সব</p>
+        </div>
+        <div class="card-body">
+          <button class="btn open" data-go="studio">AI Studio খুলুন ↗</button>
+          <div class="acts">
+            <button class="btn" data-go="studio-chat">💬 নতুন চ্যাট</button>
+            <button class="btn" data-go="studio-speech">🎙️ ভয়েস (TTS)</button>
+            <button class="btn" data-go="studio-key">🔑 API key</button>
+            <button class="btn" data-go="g-choose-studio">👥 অ্যাকাউন্ট বাছুন</button>
+          </div>
+          <div>
+            <div class="label">আমার Google অ্যাকাউন্ট <span>Gemini-র সাথে একই তালিকা</span></div>
+            <div class="chips" data-glist></div>
+          </div>
+          <div class="last" id="last-studio"></div>
+        </div>
+      </article>
+    </main>
+
+    <section class="notes">
+      <div class="notes-head">
+        <h3>📝 আমার নোট <small>— এক AI থেকে আরেকটায় লেখা নিয়ে যেতে, নিজে থেকেই সেভ হয়</small></h3>
+        <div style="display:flex;gap:6px">
+          <button class="btn sm" id="copyNote">📋 কপি</button>
+          <button class="btn sm danger" id="clearNote">মুছুন</button>
+        </div>
+      </div>
+      <textarea id="note" placeholder="প্রম্পট, গল্পের আইডিয়া, টাইটেল… এখানে লিখে রাখুন"></textarea>
+    </section>
+
+    <footer>
+      © <span id="year"></span> Sakib AI Studio · তৈরি করেছেন MD Sakib Al Hasan
+      · <a href="studio.html">🎙️ পুরনো ভয়েস স্টুডিও</a>
+    </footer>
+  </div>
   <div class="toast" id="toast"></div>
-  <script src="normalize.js"></script>
-  <script src="mood.js"></script>
-  <script src="app.js"></script>
+
+  <script>
+  (() => {
+    "use strict";
+    const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const LS = {
+      get: (k, d) => { try { const v = localStorage.getItem("sl_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+      set: (k, v) => { try { localStorage.setItem("sl_" + k, JSON.stringify(v)); } catch {} },
+    };
+    const BN = "০১২৩৪৫৬৭৮৯", bn = (x) => String(x).replace(/\d/g, (d) => BN[d]);
+    const toast = (m) => { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2800); };
+    const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+
+    /* Google account: Gemini ar AI Studio te ek-i talika */
+    let gAcc = LS.get("g_accounts", []), gActive = LS.get("g_active", "");
+    let cAcc = LS.get("c_accounts", []);
+    const withAu = (url) => (gActive ? url + (url.includes("?") ? "&" : "?") + "authuser=" + encodeURIComponent(gActive) : url);
+    const chooser = (cont) => "https://accounts.google.com/AccountChooser?continue=" + encodeURIComponent(cont);
+    const addSession = (cont) => "https://accounts.google.com/AddSession?continue=" + encodeURIComponent(cont);
+
+    const LINKS = {
+      "claude-new": ["claude", () => "https://claude.ai/new"],
+      "claude-login": ["claude", () => "https://claude.ai/login"],
+      "claude-logout": ["claude", () => "https://claude.ai/logout"],
+      "claude-projects": ["claude", () => "https://claude.ai/projects"],
+      "claude-recents": ["claude", () => "https://claude.ai/recents"],
+      "gemini": ["gemini", () => withAu("https://gemini.google.com/app")],
+      "gemini-new": ["gemini", () => withAu("https://gemini.google.com/app")],
+      "g-choose-gemini": ["gemini", () => chooser("https://gemini.google.com/app")],
+      "g-add-gemini": ["gemini", () => addSession("https://gemini.google.com/app")],
+      "g-logout": ["gemini", () => "https://accounts.google.com/Logout"],
+      "studio": ["studio", () => withAu("https://aistudio.google.com/")],
+      "studio-chat": ["studio", () => withAu("https://aistudio.google.com/prompts/new_chat")],
+      "studio-speech": ["studio", () => withAu("https://aistudio.google.com/generate-speech")],
+      "studio-key": ["studio", () => withAu("https://aistudio.google.com/apikey")],
+      "g-choose-studio": ["studio", () => chooser("https://aistudio.google.com/")],
+    };
+
+    /* kholar dhoron: notun tab / alada window */
+    let mode = LS.get("mode", "tab");
+    $$("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === mode));
+    $("#modeSeg").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      mode = b.dataset.v; LS.set("mode", mode); $$("#modeSeg button").forEach((x) => x.classList.toggle("on", x === b));
+      toast(mode === "win" ? "এখন থেকে আলাদা উইন্ডোতে খুলবে" : "এখন থেকে নতুন ট্যাবে খুলবে");
+    });
+    const SLOT = { claude: 0, gemini: 1, studio: 2 };
+    function openUrl(url, k, tiled = false) {
+      let w;
+      if (mode === "win" || tiled) {
+        const W = Math.floor(screen.availWidth / 3), H = screen.availHeight, i = SLOT[k] ?? 0;
+        w = window.open(url, "sas_" + k, `popup=yes,width=${W},height=${H},left=${(screen.availLeft || 0) + W * i},top=${screen.availTop || 0}`);
+        if (!w) toast("ব্রাউজার পপআপ আটকে দিয়েছে — ঠিকানা-বারের ডান দিক থেকে এই সাইটের পপআপ Allow করুন");
+      } else window.open(url, "_blank", "noopener");
+      LS.set("last_" + k, Date.now()); showLast();
+    }
+    document.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-go]"); if (!b) return;
+      const key = b.dataset.go, [k, fn] = LINKS[key];
+      if (key === "g-logout" && !confirm("এই ব্রাউজারের সব Google অ্যাকাউন্ট থেকে লগআউট হবে (Gmail, YouTube সহ)। চালিয়ে যাবেন?")) return;
+      if (key === "claude-logout" && !confirm("Claude থেকে লগআউট করবেন?")) return;
+      openUrl(fn(), k);
+    });
+    $("#openAll").addEventListener("click", () => {
+      openUrl(LINKS["claude-new"][1](), "claude", true);
+      openUrl(LINKS["gemini"][1](), "gemini", true);
+      openUrl(LINKS["studio"][1](), "studio", true);
+    });
+    addEventListener("keydown", (e) => {
+      if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = { "1": "claude-new", "2": "gemini", "3": "studio", "১": "claude-new", "২": "gemini", "৩": "studio" }[e.key];
+      if (k) { e.preventDefault(); openUrl(LINKS[k][1](), LINKS[k][0]); }
+    });
+
+    /* account chip */
+    const initial = (s) => esc((s.trim()[0] || "?").toUpperCase());
+    function renderG() {
+      const html = `<span class="chip ${!gActive ? "on" : ""}" data-g="" title="ব্রাউজারে যেটা চালু আছে সেটাই"><span class="av">★</span>ডিফল্ট</span>`
+        + gAcc.map((m) => `<span class="chip ${m === gActive ? "on" : ""}" data-g="${esc(m)}" title="${esc(m)}"><span class="av">${initial(m)}</span><span class="em">${esc(m)}</span><button class="x" data-gx="${esc(m)}" title="তালিকা থেকে সরান">✕</button></span>`).join("")
+        + `<span class="chip add" data-gadd>＋ ইমেইল যোগ</span>`
+        + `<div class="add-row" hidden><input type="email" placeholder="you@gmail.com" /><button class="btn sm">যোগ</button></div>`;
+      $$("[data-glist]").forEach((el) => (el.innerHTML = html));
+    }
+    function addG(row) {
+      const v = $("input", row).value.trim().toLowerCase();
+      if (!isEmail(v)) return toast("সঠিক ইমেইল দিন");
+      if (!gAcc.includes(v)) gAcc.push(v);
+      gActive = v; LS.set("g_accounts", gAcc); LS.set("g_active", gActive); renderG();
+      toast(`✓ এখন থেকে Gemini আর AI Studio খুলবে ${v} দিয়ে`);
+    }
+    document.addEventListener("click", (e) => {
+      const x = e.target.closest("[data-gx]");
+      if (x) { e.stopPropagation(); gAcc = gAcc.filter((m) => m !== x.dataset.gx); if (gActive === x.dataset.gx) gActive = ""; LS.set("g_accounts", gAcc); LS.set("g_active", gActive); return renderG(); }
+      const add = e.target.closest("[data-gadd]");
+      if (add) { const row = $(".add-row", add.parentElement); row.hidden = false; return $("input", row).focus(); }
+      const c = e.target.closest("[data-g]");
+      if (c) { gActive = c.dataset.g; LS.set("g_active", gActive); renderG(); return toast(gActive ? `✓ ${gActive} বাছাই হয়েছে` : "✓ ডিফল্ট Google অ্যাকাউন্ট"); }
+      const ab = e.target.closest("[data-glist] .add-row .btn");
+      if (ab) addG(ab.parentElement);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const row = e.target.closest("[data-glist] .add-row"); if (row) addG(row);
+    });
+
+    function renderC() {
+      $("#chips-claude").innerHTML = cAcc.map((m) => `<span class="chip" data-c="${esc(m)}" title="${esc(m)}"><span class="av">${initial(m)}</span><span class="em">${esc(m)}</span><button class="x" data-cx="${esc(m)}" title="সরান">✕</button></span>`).join("")
+        + `<span class="chip add" data-cadd>＋ ইমেইল যোগ</span>`;
+    }
+    function addC() {
+      const inp = $("#add-claude input"), v = inp.value.trim().toLowerCase();
+      if (!isEmail(v)) return toast("সঠিক ইমেইল দিন");
+      if (!cAcc.includes(v)) cAcc.push(v);
+      LS.set("c_accounts", cAcc); inp.value = ""; $("#add-claude").hidden = true; renderC(); toast("✓ যোগ হয়েছে");
+    }
+    $("#chips-claude").addEventListener("click", async (e) => {
+      const x = e.target.closest("[data-cx]");
+      if (x) { cAcc = cAcc.filter((m) => m !== x.dataset.cx); LS.set("c_accounts", cAcc); return renderC(); }
+      if (e.target.closest("[data-cadd]")) { $("#add-claude").hidden = false; return $("#add-claude input").focus(); }
+      const c = e.target.closest("[data-c]"); if (!c) return;
+      try { await navigator.clipboard.writeText(c.dataset.c); } catch {}
+      toast(`📋 ${c.dataset.c} কপি হয়েছে — লগইন পেজে পেস্ট করুন`);
+      openUrl("https://claude.ai/login", "claude");
+    });
+    $("#add-claude .btn").addEventListener("click", addC);
+    $("#add-claude input").addEventListener("keydown", (e) => e.key === "Enter" && addC());
+
+    /* shesh kokhon khola */
+    function ago(t) {
+      const s = Math.round((Date.now() - t) / 1000);
+      if (s < 60) return "এইমাত্র"; if (s < 3600) return `${bn(Math.round(s / 60))} মিনিট আগে`;
+      if (s < 86400) return `${bn(Math.round(s / 3600))} ঘণ্টা আগে`; return `${bn(Math.round(s / 86400))} দিন আগে`;
+    }
+    function showLast() {
+      for (const k of ["claude", "gemini", "studio"]) { const t = LS.get("last_" + k, 0); $("#last-" + k).textContent = t ? `শেষ খোলা: ${ago(t)}` : ""; }
+    }
+
+    /* note */
+    const note = $("#note"); note.value = LS.get("note", "");
+    let nt; note.addEventListener("input", () => { clearTimeout(nt); nt = setTimeout(() => LS.set("note", note.value), 300); });
+    $("#copyNote").addEventListener("click", async () => { try { await navigator.clipboard.writeText(note.value); toast("📋 নোট কপি হয়েছে"); } catch { note.select(); } });
+    $("#clearNote").addEventListener("click", () => { if (note.value && confirm("নোট মুছে ফেলবেন?")) { note.value = ""; LS.set("note", ""); } });
+
+    /* ghori */
+    function tick() {
+      const d = new Date(), h = d.getHours();
+      $("#time").textContent = bn(d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
+      $("#date").textContent = d.toLocaleDateString("bn-BD", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+      $("#greet").textContent = h < 5 ? "শুভ রাত্রি" : h < 12 ? "শুভ সকাল" : h < 16 ? "শুভ দুপুর" : h < 18 ? "শুভ বিকেল" : h < 21 ? "শুভ সন্ধ্যা" : "শুভ রাত্রি";
+      showLast();
+    }
+    $("#year").textContent = bn(new Date().getFullYear());
+    renderG(); renderC(); tick(); setInterval(tick, 30000);
+  })();
+  </script>
 </body>
 </html>
