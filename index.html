@@ -193,7 +193,7 @@
           <span class="num">৩</span>
           <div class="icon">🧪</div>
           <h2>AI Studio</h2>
-          <p>Google AI Studio — ভয়েস, চ্যাট, API key সব</p>
+          <p>সরাসরি ভয়েস (Generate speech) — বাংলা অডিও বানান</p>
         </div>
         <div class="card-body">
           <button class="btn open" data-go="studio">AI Studio খুলুন ↗</button>
@@ -261,8 +261,8 @@
       "g-choose-gemini": ["gemini", () => chooser("https://gemini.google.com/app")],
       "g-add-gemini": ["gemini", () => addSession("https://gemini.google.com/app")],
       "g-logout": ["gemini", () => "https://accounts.google.com/Logout"],
-      "studio": ["studio", () => withAu("aistudio.google.com/generate-speech")],
-      "studio-chat": ["studio", () => withAu("https://aistudio.google.com/generate-speech")],
+      "studio": ["studio", () => withAu("https://aistudio.google.com/generate-speech")],
+      "studio-chat": ["studio", () => withAu("https://aistudio.google.com/prompts/new_chat")],
       "studio-speech": ["studio", () => withAu("https://aistudio.google.com/generate-speech")],
       "studio-key": ["studio", () => withAu("https://aistudio.google.com/apikey")],
       "g-choose-studio": ["studio", () => chooser("https://aistudio.google.com/generate-speech")],
