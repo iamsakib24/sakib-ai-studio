@@ -237,6 +237,47 @@ def load_voice(vid: str) -> dict | None:
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
+def save_voice(v: dict):
+    vpath(v["id"], "json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
+
+
+# 🎭 abeg er nomuna: IndicF5 reference recording er bhab-i nokol kore,
+# tai dukkho/bhoy/rag er alada recording thakle golpe sei bhab ashe
+MOODS = ("happy", "sad", "fear", "angry", "surprise", "whisper", "calm")
+
+
+def mpath(vid: str, mood: str) -> Path:
+    if mood not in MOODS:
+        raise HTTPException(400, "bad mood")
+    return vpath(f"{vid}__{mood}", "wav")
+
+
+def prepare_reference(raw: bytes, ref_text: str) -> tuple[np.ndarray, str, bool]:
+    """upload kora audio -> porishkar reference clip + tar lekha (na dile Whisper shune likhe)"""
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(400, "File onek boro")
+    text = (ref_text or "").strip()
+    try:
+        a = clean_reference(read_wav_bytes(raw))
+        ref = pick_reference(a, MAX_REF_SEC_TEXT if text else MAX_REF_SEC)
+        if text and ref.size < a.size * 0.97 and frame_db(a[ref.size:], int(SR * 0.02)).max() > -35:
+            # recording onek lomba chilo, kete fellam -> lekha ar mile na, tai auto transcript
+            text = ""
+            ref = pick_reference(a, MAX_REF_SEC)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Audio porte parlam na: {e}")
+    if ref.size < MIN_REF_SEC * SR:
+        raise HTTPException(400, "Kompokkhe 5 second porishkar kotha lagbe")
+    auto = False
+    if not text:
+        try:
+            text = MODELS.transcribe(ref)
+            auto = True
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(500, f"Auto transcript hoyni ({e}). Recording e ja bolechen seta likhe din.")
+    return ref, text, auto
+
+
 # =====================================================================
 # app
 # =====================================================================
@@ -283,35 +324,47 @@ async def add_voice(
     ref_text: str = Form(""),
 ):
     raw = await file.read()
-    if len(raw) > 20 * 1024 * 1024:
-        raise HTTPException(400, "File onek boro")
-    text = ref_text.strip()
-    try:
-        a = clean_reference(read_wav_bytes(raw))
-        ref = pick_reference(a, MAX_REF_SEC_TEXT if text else MAX_REF_SEC)
-        if text and ref.size < a.size * 0.97 and frame_db(a[ref.size:], int(SR * 0.02)).max() > -35:
-            # recording onek lomba chilo, kete fellam -> lekha ar mile na, tai auto transcript
-            text = ""
-            ref = pick_reference(a, MAX_REF_SEC)
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(400, f"Audio porte parlam na: {e}")
-    if ref.size < MIN_REF_SEC * SR:
-        raise HTTPException(400, "Kompokkhe 5 second porishkar kotha lagbe")
-
     vid = id.strip() or uuid.uuid4().hex[:16]
+    vpath(vid, "json")  # id thik ache kina
+    ref, text, auto = prepare_reference(raw, ref_text)
     write_wav(vpath(vid, "wav"), ref)
-    auto = False
-    if not text:
-        try:
-            text = MODELS.transcribe(ref)
-            auto = True
-        except Exception as e:  # noqa: BLE001
-            vpath(vid, "wav").unlink(missing_ok=True)
-            raise HTTPException(500, f"Auto transcript hoyni ({e}). Recording e ja bolechen seta likhe din.")
+    old = load_voice(vid) or {}
     meta = {"id": vid, "name": name.strip() or "My Voice", "ref_text": text, "auto": auto,
-            "clip_sec": round(ref.size / SR, 2), "created": int(time.time())}
-    vpath(vid, "json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            "clip_sec": round(ref.size / SR, 2), "created": int(time.time()),
+            "moods": old.get("moods", {})}  # abar register korle abeg er nomuna thake
+    save_voice(meta)
     return meta
+
+
+@app.post("/api/voices/{vid}/moods/{mood}")
+async def add_mood(vid: str, mood: str, file: UploadFile = File(...), ref_text: str = Form("")):
+    v = load_voice(vid)
+    if not v:
+        raise HTTPException(404, "voice_not_found")
+    p = mpath(vid, mood)
+    ref, text, auto = prepare_reference(await file.read(), ref_text)
+    write_wav(p, ref)
+    v.setdefault("moods", {})[mood] = {"ref_text": text, "auto": auto, "clip_sec": round(ref.size / SR, 2)}
+    save_voice(v)
+    return v
+
+
+@app.get("/api/voices/{vid}/moods/{mood}/reference")
+def mood_ref(vid: str, mood: str):
+    p = mpath(vid, mood)
+    if not p.exists():
+        raise HTTPException(404, "mood_not_found")
+    return FileResponse(p, media_type="audio/wav")
+
+
+@app.delete("/api/voices/{vid}/moods/{mood}")
+def delete_mood(vid: str, mood: str):
+    mpath(vid, mood).unlink(missing_ok=True)
+    v = load_voice(vid)
+    if v and mood in v.get("moods", {}):
+        del v["moods"][mood]
+        save_voice(v)
+    return v or {"ok": True}
 
 
 @app.get("/api/voices")
@@ -353,6 +406,8 @@ def voice_ref(vid: str):
 def delete_voice(vid: str):
     for ext in ("wav", "json"):
         vpath(vid, ext).unlink(missing_ok=True)
+    for m in MOODS:
+        mpath(vid, m).unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -371,14 +426,20 @@ async def tts(request: Request):
     speed = min(1.3, max(0.7, float(body.get("speed", 1.0) or 1.0)))
     verify = bool(body.get("verify", True))
     tries = 3 if verify else 1
-    ref_sec = v.get("clip_sec") or 10.0
-    ref_chars = max(1, len(_norm(v["ref_text"])))
+    # 🎭 ei line er abeg er nomuna thakle sei recording diye bolbo
+    mood = str(body.get("mood", "") or "")
+    ref_path, ref_text, ref_sec, used_mood = str(vpath(vid, "wav")), v["ref_text"], v.get("clip_sec") or 10.0, "default"
+    mm = (v.get("moods") or {}).get(mood) if mood in MOODS else None
+    if mm and mpath(vid, mood).exists():
+        ref_path, ref_text, ref_sec, used_mood = str(mpath(vid, mood)), mm["ref_text"], mm.get("clip_sec") or 10.0, mood
+    ok_score = 0.6 if used_mood == "whisper" else 0.8   # ফিসফিস Whisper kom bujhe
+    ref_chars = max(1, len(_norm(ref_text)))
     expected = ref_sec * len(_norm(text)) / ref_chars / speed   # mote moto koto second hobar kotha
     best, best_score, used = None, -1.0, 0
     for k in range(tries):
         used = k + 1
         try:
-            a = MODELS.synth(text, str(vpath(vid, "wav")), v["ref_text"], speed)
+            a = MODELS.synth(text, ref_path, ref_text, speed)
         except Exception as e:  # noqa: BLE001
             if best is not None:
                 break
@@ -397,12 +458,12 @@ async def tts(request: Request):
             score *= 0.7
         if score > best_score:
             best, best_score = a, score
-        if score >= 0.8:
+        if score >= ok_score:
             break
     pcm = (np.clip(best, -1, 1) * 32767).astype("<i2").tobytes()
     return Response(pcm, media_type="application/octet-stream", headers={
-        "X-Sample-Rate": str(SR), "X-Score": f"{max(best_score, 0):.2f}", "X-Tries": str(used),
-        "Access-Control-Expose-Headers": "X-Score, X-Tries"})
+        "X-Sample-Rate": str(SR), "X-Score": f"{max(best_score, 0):.2f}", "X-Tries": str(used), "X-Mood": used_mood,
+        "Access-Control-Expose-Headers": "X-Score, X-Tries, X-Mood"})
 
 
 # website ta-o ei server theke dekhano (PC te http://localhost:8000 khullei hobe)

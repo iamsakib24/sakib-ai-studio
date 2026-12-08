@@ -57,7 +57,9 @@ function splitKeep(text, re) {
   const tail = text.slice(last).trim(); if (tail) out.push(tail);
   return out;
 }
-function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false, custom = {}, maxChunk = MAX_CHUNK, expressive = false, pauseScale = 1 } = {}) {
+const TAG_RE = /\[([^\[\]\n]{1,24})\]/g;
+const PAUSE_ONE = new RegExp("^" + MANUAL_RE.source + "$", "i");
+function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false, custom = {}, maxChunk = MAX_CHUNK, expressive = false, pauseScale = 1, mood = false, moodStrength = 1 } = {}) {
   const P = { ...AUTO_PAUSES };
   if (mode === "custom") for (const k in custom) if (k in P) P[k] = Math.max(0, Math.min(10, +custom[k] || 0));
   const f = mode === "auto" ? PACE[pace] || 1 : 1;
@@ -68,12 +70,22 @@ function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false
   const paras = text.split(/\n/);
   paras.forEach((para, pi) => {
     para = para.trim(); if (!para) return;
-    const segs = []; let pos = 0; MANUAL_RE.lastIndex = 0; let m;
-    while ((m = MANUAL_RE.exec(para))) { segs.push([para.slice(pos, m.index), null]); segs.push(["", bnNum(m[1], 1)]); pos = m.index + m[0].length; }
-    segs.push([para.slice(pos), null]);
-    for (const [segText, manual] of segs) {
+    // [থামো 1] = biroti, [দুঃখ] / [ভয়] … = ei paragraph e porer line gulor abeg
+    const segs = []; let pos = 0; TAG_RE.lastIndex = 0; let m, forced = null;
+    while ((m = TAG_RE.exec(para))) {
+      const pm = m[0].match(PAUSE_ONE), md = typeof moodFromTag === "function" ? moodFromTag(m[1]) : null;
+      if (!pm && !md) continue;
+      segs.push([para.slice(pos, m.index), null, undefined]);
+      segs.push(["", pm ? bnNum(pm[1], 1) : null, md || undefined]);
+      pos = m.index + m[0].length;
+    }
+    segs.push([para.slice(pos), null, undefined]);
+    for (const [segText, manual, tagMood] of segs) {
+      if (tagMood) { forced = tagMood; continue; }
       if (manual !== null) { addPause(manual, "manual"); continue; }
-      for (const sent of splitKeep(segText, SENT_RE)) {
+      // bornona ar songlap alada: `সে বলল, "…"` -> `সে বলল,` + `"…"` (songlap e abeg, bornona shanto)
+      const sents = splitKeep(segText, SENT_RE).flatMap((s) => ((expressive || mood) ? s.split(/(?<=[,:;—])\s*(?=["“‘«])/) : [s]).map((x) => x.trim()).filter(Boolean));
+      for (const sent of sents) {
         if (!SPEAKABLE.test(sent)) { if (chunks.length) chunks[chunks.length - 1].text += sent; continue; }
         const kind = classify(sent);
         let pieces = [sent];
@@ -89,7 +101,7 @@ function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false
           const last = i === pieces.length - 1, k = last ? kind : classify(pc);
           let base = P[k];
           if (mode === "auto" && last && k !== "comma") base += Math.min(0.25, sent.length / 600);
-          chunks.push({ text: pc, pause: +(base * f).toFixed(3), reason: k });
+          chunks.push({ text: pc, pause: +(base * f).toFixed(3), reason: k, para: pi, forced });
         });
       }
     }
@@ -120,6 +132,23 @@ function buildChunks(text, { mode = "auto", pace = "normal", splitCommas = false
       if (!prev || prev.reason.includes("paragraph")) f *= 0.97; // paragraph er shuru shanto
       if (i === chunks.length - 1 && chunks.length > 2) f *= 0.92; // golper shesh dhire
       c.rate = +f.toFixed(3);
+    });
+  }
+  // 🎭 abeg: line er mood bujhe gati, biroti, jor bodlano
+  if (typeof detectMoods === "function" && chunks.length) {
+    if (mood) detectMoods(chunks, { strength: moodStrength });
+    else chunks.forEach((c) => { c.mood = c.forced || "neutral"; c.intensity = c.forced && c.forced !== "neutral" ? 1 : 0; c.moodSrc = "tag"; });
+    chunks.forEach((c, i) => {
+      c.baseRate = c.rate || 1; c.moodRate = 1; c.gainDb = 0;
+      const P = MOODS[c.mood], k = c.intensity || 0;
+      if (!P || !k) return;
+      c.moodRate = +(1 + (P.rate - 1) * k).toFixed(3);
+      c.gainDb = +(P.gain * k).toFixed(2);
+      c.rate = +(c.baseRate * c.moodRate).toFixed(3);
+      const prev = chunks[i - 1];
+      // notun abeg shuru hole ektu thama (age theke ek-i abeg hole na)
+      if (prev && P.pre && prev.mood !== c.mood && !prev.reason.includes("manual")) prev.pause = +(prev.pause + P.pre * k).toFixed(3);
+      if (c.pause > 0 && !c.reason.includes("manual")) c.pause = +(c.pause * (1 + (P.pauseMul - 1) * k)).toFixed(3);
     });
   }
   return chunks;
@@ -163,6 +192,22 @@ function stitch(pieces, sr = SR, tone = true) {
   let peak = 0; for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
   if (peak > 0.95 || (peak > 0 && peak < 0.5)) { const g = 0.95 / peak; for (let i = 0; i < out.length; i++) out[i] *= g; }
   return { audio: out, marks };
+}
+/* 🎭 abeg onujayi jor: rag/obak ektu jore, dukkho/fishfish ashte (mastering er pore, jate compressor shoman na kore dey) */
+function applyMoodGain(audio, marks, gains, sr = SR) {
+  if (!gains.some((g) => Math.abs(g || 0) > 0.1)) return audio;
+  const ramp = Math.floor(sr * 0.04);
+  marks.forEach(([s, e], i) => {
+    const g = Math.pow(10, (gains[i] || 0) / 20); if (Math.abs(g - 1) < 0.01) return;
+    const a = Math.round(s * sr), b = Math.min(audio.length, Math.round(e * sr));
+    for (let j = a; j < b; j++) { const edge = Math.min(1, (j - a) / ramp, (b - j) / ramp); audio[j] *= 1 + (g - 1) * edge; }
+  });
+  const L = 0.89; // soft limiter, jate jore bola fete na jay
+  for (let i = 0; i < audio.length; i++) {
+    const x = audio[i], a = Math.abs(x);
+    if (a > L) audio[i] = Math.sign(x) * (L + (1 - L) * Math.tanh((a - L) / (1 - L)));
+  }
+  return audio;
 }
 /* 🎚️ STUDIO MASTERING — ElevenLabs er moto polish: EQ + compressor + ekoi volume + limiter */
 const MASTER = {
@@ -272,6 +317,7 @@ const EL = {
   base: "https://api.elevenlabs.io/v1",
   key: () => LS.get("api_key", ""),
   model: () => LS.get("model", "eleven_v4"),
+  isV3: () => /v3/.test(EL.model()),   // v3 e [sad] [whispers] er moto audio tag kaj kore
   flags: { noCtx: false, noLang: false, noSpeed: false, mp3Only: false },
   async req(path, opts = {}) {
     const key = EL.key(); if (!key) throw new Error("আগে সেটিংসে ElevenLabs API key দিন");
@@ -305,6 +351,8 @@ const EL = {
       if (!EL.flags.noLang) b.language_code = "bn";
       if (!EL.flags.noCtx) { if (prev) b.previous_text = prev.slice(-300); if (next) b.next_text = next.slice(0, 300); }
       if (EL.flags.noSpeed) delete b.voice_settings.speed;
+      // eleven_v3 stability shudhu 0 / 0.5 / 1 ney
+      if (EL.isV3()) b.voice_settings.stability = [0, 0.5, 1].reduce((a, x) => (Math.abs(x - b.voice_settings.stability) < Math.abs(a - b.voice_settings.stability) ? x : a));
       const fmtQ = EL.flags.mp3Only ? "mp3_44100_128" : "pcm_24000";
       try {
         const r = await EL.req(`/text-to-speech/${voiceId}?output_format=${fmtQ}`, {
@@ -384,9 +432,9 @@ const FREE = {
     return (await FREE.req(`/api/voices/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })).json();
   },
   async remove(id) { try { await FREE.req(`/api/voices/${id}`, { method: "DELETE" }); } catch {} },
-  async tts(voice, text, speed = 1, verify = true) {
+  async tts(voice, text, speed = 1, verify = true, mood = "") {
     const call = async () => {
-      const r = await FREE.req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice_id: voice.id, text, speed, verify }) });
+      const r = await FREE.req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice_id: voice.id, text, speed, verify, mood }) });
       const buf = await r.arrayBuffer(), i16 = new Int16Array(buf, 0, Math.floor(buf.byteLength / 2)), f = new Float32Array(i16.length);
       for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 32768;
       return f;
@@ -395,11 +443,35 @@ const FREE = {
     catch (e) {
       // Colab notun session hole voice harie jay -> browser e rakha sample theke abar register kori
       if (e.status !== 404 || !e.raw.includes("voice_not_found")) throw e;
-      const blob = await DB.get("samples", voice.id).catch(() => null);
-      if (!blob) throw new Error("সার্ভারে এই ভয়েস নেই, আর ব্রাউজারেও নমুনা নেই — ভয়েসটি আবার ক্লোন করুন");
-      await FREE.clone(voice.name, blob, voice.id, voice.refText || "");
+      await FREE.ensureVoice(voice);
       return await call();
     }
+  },
+  // 🎭 abeg er nomuna
+  async addMood(id, mood, wavBlob, refText = "") {
+    const fd = new FormData();
+    fd.append("file", wavBlob, `${mood}.wav`); if (refText) fd.append("ref_text", refText);
+    return (await FREE.req(`/api/voices/${id}/moods/${mood}`, { method: "POST", body: fd, timeout: 0 })).json();
+  },
+  async delMood(id, mood) { try { await FREE.req(`/api/voices/${id}/moods/${mood}`, { method: "DELETE" }); } catch {} },
+  // server e voice + tar abeg er nomuna gulo ache kina; na thakle browser e rakha recording theke tuli
+  async ensureVoice(voice) {
+    let meta = null;
+    try { meta = await (await FREE.req(`/api/voices/${voice.id}`)).json(); }
+    catch (e) { if (e.status !== 404) throw e; }
+    if (!meta) {
+      const blob = await DB.get("samples", voice.id).catch(() => null);
+      if (!blob) throw new Error("সার্ভারে এই ভয়েস নেই, আর ব্রাউজারেও নমুনা নেই — ভয়েসটি আবার ক্লোন করুন");
+      meta = await FREE.clone(voice.name, blob, voice.id, voice.refText || "");
+    }
+    for (const m of [...(voice.moods || [])]) {
+      if (meta.moods?.[m]) continue;
+      const b = await DB.get("samples", `${voice.id}:${m}`).catch(() => null);
+      if (b) meta = await FREE.addMood(voice.id, m, b, voice.moodText?.[m] || "");
+      else voice.moods = voice.moods.filter((x) => x !== m);
+    }
+    saveVoices();
+    return meta;
   },
 };
 const engine = () => LS.get("engine", "free");
@@ -440,7 +512,11 @@ function toast(msg, err = false) {
   clearTimeout(t._h); t._h = setTimeout(() => (t.className = "toast"), 4200);
 }
 function openModal(id) { $(id).hidden = false; }
-function closeModal(el) { el.closest(".modal").hidden = true; if (el.closest("#cloneModal")) stopRec(true); }
+function closeModal(el) {
+  el.closest(".modal").hidden = true;
+  if (el.closest("#cloneModal")) stopRec(true);
+  if (el.closest("#moodModal")) stopMoodRec(true);
+}
 $$("[data-close]").forEach((b) => b.addEventListener("click", () => closeModal(b)));
 $$(".modal").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) closeModal(m.firstElementChild); }));
 addEventListener("keydown", (e) => { if (e.key === "Escape") $$(".modal:not([hidden])").forEach((m) => closeModal(m.firstElementChild)); });
@@ -542,15 +618,22 @@ function renderVoices() {
       <div class="avatar">${esc((v.name.trim()[0] || "S").toUpperCase())}</div>
       <div class="voice-meta">
         <div class="voice-name">${esc(v.name)}</div>
-        <div class="voice-sub">${(v.engine || "elevenlabs") === "free" ? "♾️ ফ্রি" : "ElevenLabs"} · ${v.duration ? `${bn(v.duration)} সে নমুনা` : "অ্যাকাউন্ট থেকে"}</div>
+        <div class="voice-sub">${(v.engine || "elevenlabs") === "free" ? "♾️ ফ্রি" : "ElevenLabs"} · ${v.duration ? `${bn(v.duration)} সে নমুনা` : "অ্যাকাউন্ট থেকে"}${v.moods?.length ? ` · 🎭 ${bn(v.moods.length)}টি আবেগ` : ""}</div>
       </div>
+      ${v.engine === "free" ? `<button class="icon-btn mood-btn${v.moods?.length ? " has" : ""}" data-act="mood" title="আবেগের নমুনা (দুঃখ, ভয়, রাগ…) রেকর্ড করুন">🎭</button>` : ""}
       ${v.engine === "free" ? `<button class="icon-btn" data-act="edit" title="রেকর্ডিংয়ের লেখা ঠিক করুন">✎</button>` : ""}
       ${v.duration ? `<button class="icon-btn" data-act="play" title="নমুনা শুনুন">▶</button>` : ""}
       <button class="icon-btn danger" data-act="del" title="মুছুন">🗑</button>
     </li>`).join("");
   const v = state.voices.find((x) => x.id === state.selected);
-  $("#selectedVoice").innerHTML = v ? `ভয়েস: <b>${esc(v.name)}</b>` : "কোনো ভয়েস সিলেক্ট করা হয়নি";
-  saveVoices();
+  $("#selectedVoice").innerHTML = v ? `ভয়েস: <b>${esc(v.name)}</b>${v.moods?.length ? ` <small>· 🎭 ${v.moods.map((m) => MOODS[m]?.emoji || "").join("")}</small>` : ""}` : "কোনো ভয়েস সিলেক্ট করা হয়নি";
+  saveVoices(); refreshMoodNote();
+}
+function refreshMoodNote() {
+  const v = state.voices.find((x) => x.id === state.selected), note = $("#moodNote");
+  if (!note) return;
+  const show = $("#moodToggle").checked && v?.engine === "free" && !(v.moods?.length);
+  note.hidden = !show;
 }
 const samplePlayer = new Audio();
 $("#voiceList").addEventListener("click", async (e) => {
@@ -562,6 +645,7 @@ $("#voiceList").addEventListener("click", async (e) => {
     return;
   }
   const voice = state.voices.find((v) => v.id === id);
+  if (act === "mood") return openMoodModal(voice);
   if (act === "edit") {
     const t = prompt("রেকর্ডিংয়ের প্রথম অংশে (≈১২ সে) আপনি হুবহু যা বলেছেন সেটা লিখুন।\nএটা যত সঠিক হবে, ক্লোন তত ভালো হবে:", voice.refText || "");
     if (t === null || !t.trim()) return;
@@ -575,6 +659,7 @@ $("#voiceList").addEventListener("click", async (e) => {
     const remote = confirm(`${isFree ? "ফ্রি ইঞ্জিন সার্ভার" : "ElevenLabs অ্যাকাউন্ট"} থেকেও এই ভয়েস মুছে ফেলবেন?\n\nOK = সব জায়গা থেকে মুছুন\nCancel = শুধু এই তালিকা থেকে সরান`);
     if (remote) await (isFree ? FREE.remove(id) : EL.remove(id));
     state.voices = state.voices.filter((v) => v.id !== id); DB.del("samples", id).catch(() => {});
+    for (const m of voice?.moods || []) DB.del("samples", `${id}:${m}`).catch(() => {});
     renderVoices(); toast("ভয়েস সরানো হয়েছে"); return;
   }
   state.selected = id; renderVoices(); updateCount();
@@ -587,9 +672,18 @@ async function syncFreeVoices() {
     if (!have) {
       try { const r = await FREE.req(`/api/voices/${v.id}/reference`); await DB.put("samples", await r.blob(), v.id); } catch {}
     }
-    const ex = state.voices.find((x) => x.id === v.id);
-    if (!ex) { state.voices.push({ id: v.id, name: v.name, engine: "free", refText: v.ref_text, duration: v.clip_sec, created: Date.now() }); added++; }
+    let ex = state.voices.find((x) => x.id === v.id);
+    if (!ex) { ex = { id: v.id, name: v.name, engine: "free", refText: v.ref_text, duration: v.clip_sec, created: Date.now() }; state.voices.push(ex); added++; }
     else if (!ex.refText) ex.refText = v.ref_text;
+    // abeg er nomuna: server e jegulo ache segulo-o ana
+    const sm = v.moods || {};
+    for (const m of Object.keys(sm)) {
+      if (!(await DB.get("samples", `${v.id}:${m}`).catch(() => null))) {
+        try { const r = await FREE.req(`/api/voices/${v.id}/moods/${m}/reference`); await DB.put("samples", await r.blob(), `${v.id}:${m}`); } catch {}
+      }
+      ex.moodText = { ...(ex.moodText || {}), [m]: sm[m].ref_text };
+    }
+    ex.moods = [...new Set([...(ex.moods || []), ...Object.keys(sm)])];
   }
   renderVoices();
   return added;
@@ -642,14 +736,25 @@ $$("[data-insert]").forEach((b) => b.addEventListener("click", () => {
 let tmr;
 function onText() { updateCount(); clearTimeout(tmr); tmr = setTimeout(analyze, 200); LS.set("text", ta.value); }
 ta.addEventListener("input", onText);
+const MOOD_LEVEL = { low: 0.6, mid: 1, high: 1.4 };
 const opts = () => ({ mode: state.mode, pace: state.pace, splitCommas: $("#splitCommas").checked, custom: state.custom,
-  expressive: state.mode === "auto" && $("#expressive").checked, pauseScale: state.mode === "auto" ? state.pauseScale || 1 : 1 });
+  expressive: state.mode === "auto" && $("#expressive").checked, pauseScale: state.mode === "auto" ? state.pauseScale || 1 : 1,
+  mood: $("#moodToggle").checked, moodStrength: (state.moodStrength ?? 1) * (MOOD_LEVEL[state.moodLevel] || 1) });
 function badge(p) {
   if (!p) return "";
   return `<span class="pz ${p >= 1 ? "lg" : p < 0.35 ? "sm" : ""}" title="বিরতি">${bn(p.toFixed(p < 1 ? 2 : 1))} সে</span>`;
 }
+function moodBadge(c) {
+  const M = typeof MOODS !== "undefined" && MOODS[c.mood];
+  if (!M || !c.intensity || c.mood === "neutral") return "";
+  return `<i class="mz" title="${esc(M.name)} · মাত্রা ${bn(Math.round(c.intensity * 100))}%${c.moodSrc === "tag" ? " (আপনার ট্যাগ)" : ""}">${M.emoji}</i>`;
+}
 function chunksHTML(chunks) {
-  return chunks.map((c, i) => `<span class="seg-text${c.dlg ? " dlg" : ""}${c.rate && c.rate < 0.95 ? " slow" : ""}" data-i="${i}" ${c.rate && c.rate !== 1 ? `title="গতি ×${c.rate}"` : ""}>${esc(c.text)}</span>${badge(c.pause)}${(c.reason || "").includes("paragraph") ? `<span class="pz-break"></span>` : ""}`).join("");
+  return chunks.map((c, i) => {
+    const tip = [c.rate && c.rate !== 1 ? `গতি ×${c.rate}` : "", c.gainDb ? `জোর ${c.gainDb > 0 ? "+" : ""}${c.gainDb} dB` : ""].filter(Boolean).join(" · ");
+    const mc = c.mood && c.mood !== "neutral" && c.intensity ? ` m-${c.mood}` : "";
+    return `<span class="seg-text${c.dlg ? " dlg" : ""}${c.rate && c.rate < 0.95 ? " slow" : ""}${mc}" data-i="${i}" ${tip ? `title="${tip}"` : ""}>${moodBadge(c)}${esc(c.text)}</span>${badge(c.pause)}${(c.reason || "").includes("paragraph") ? `<span class="pz-break"></span>` : ""}`;
+  }).join("");
 }
 function analyze() {
   if (state.style === "auto" && typeof refreshStyleLabel === "function") refreshStyleLabel();
@@ -659,16 +764,19 @@ function analyze() {
   const eng = typeof findEnglish === "function" ? findEnglish(ta.value) : [];
   $("#pauseMap").innerHTML = chunksHTML(ch) + (eng.length
     ? `<div class="warn-note" style="flex-basis:100%">⚠️ ইংরেজি অক্ষরের শব্দ ঠিকমতো পড়তে পারে না, বাদ পড়তে পারে — বাংলায় লিখুন: <b>${esc(eng.slice(0, 8).join(", "))}</b>${eng.length > 8 ? " …" : ""}<br><small>যেমন: Computer → কম্পিউটার, Facebook → ফেসবুক</small></div>` : "");
-  $("#mapStats").textContent = `· ${bn(ch.length)} অংশ · মোট বিরতি ${bn(total.toFixed(1))} সে`;
+  const mc = {};
+  for (const c of ch) if (c.mood && c.mood !== "neutral" && c.intensity) mc[c.mood] = (mc[c.mood] || 0) + 1;
+  const ms = Object.entries(mc).sort((a, b) => b[1] - a[1]).map(([m, n]) => `${MOODS[m].emoji}${bn(n)}`).join(" ");
+  $("#mapStats").textContent = `· ${bn(ch.length)} অংশ · মোট বিরতি ${bn(total.toFixed(1))} সে${ms ? ` · আবেগ ${ms}` : ""}`;
 }
 
 /* ---------- 🎙️ style presets (ElevenLabs er moto auto setting) ---------- */
 const PRESETS = {
-  story:     { name: "📖 গল্প",     pace: "normal", expressive: true,  pauseScale: 1.0,  speed: 1.0,  stability: 0.45, similarity: 0.85, style: 0.25, master: "story" },
-  audiobook: { name: "🎧 অডিওবুক",  pace: "normal", expressive: true,  pauseScale: 1.15, speed: 0.95, stability: 0.6,  similarity: 0.85, style: 0.1,  master: "warm" },
-  news:      { name: "📰 খবর",      pace: "normal", expressive: false, pauseScale: 0.85, speed: 1.03, stability: 0.7,  similarity: 0.8,  style: 0,    master: "news" },
-  talk:      { name: "💬 স্বাভাবিক", pace: "normal", expressive: true,  pauseScale: 0.9,  speed: 1.0,  stability: 0.4,  similarity: 0.85, style: 0.15, master: "story" },
-  drama:     { name: "🎭 নাটকীয়",   pace: "normal", expressive: true,  pauseScale: 1.2,  speed: 0.97, stability: 0.3,  similarity: 0.85, style: 0.45, master: "story" },
+  story:     { name: "📖 গল্প",     pace: "normal", expressive: true,  pauseScale: 1.0,  speed: 1.0,  stability: 0.45, similarity: 0.85, style: 0.25, master: "story", mood: 1 },
+  audiobook: { name: "🎧 অডিওবুক",  pace: "normal", expressive: true,  pauseScale: 1.15, speed: 0.95, stability: 0.6,  similarity: 0.85, style: 0.1,  master: "warm",  mood: 0.8 },
+  news:      { name: "📰 খবর",      pace: "normal", expressive: false, pauseScale: 0.85, speed: 1.03, stability: 0.7,  similarity: 0.8,  style: 0,    master: "news",  mood: 0.25 },
+  talk:      { name: "💬 স্বাভাবিক", pace: "normal", expressive: true,  pauseScale: 0.9,  speed: 1.0,  stability: 0.4,  similarity: 0.85, style: 0.15, master: "story", mood: 0.7 },
+  drama:     { name: "🎭 নাটকীয়",   pace: "normal", expressive: true,  pauseScale: 1.2,  speed: 0.97, stability: 0.3,  similarity: 0.85, style: 0.45, master: "story", mood: 1.3 },
 };
 function detectStyle(text) {
   const t = text || "";
@@ -694,7 +802,7 @@ function applyPreset(key) {
   $("#expressive").checked = p.expressive;
   state.pauseScale = p.pauseScale;
   for (const k of ["stability", "similarity", "style", "speed"]) { state.settings[k] = p[k]; setSlider(`.slider-row.v[data-s=${k}]`, p[k]); }
-  state.master = p.master;
+  state.master = p.master; state.moodStrength = p.mood ?? 1;
 }
 function refreshStyleLabel(force = false) {
   const k = activeStyle();
@@ -710,6 +818,17 @@ $("#styleChips").addEventListener("click", (e) => {
   refreshStyleLabel(true); analyze();
   toast(state.style === "auto" ? `🎯 অটো — ${PRESETS[activeStyle()].name} স্টাইল বাছাই হয়েছে` : `${PRESETS[state.style].name} স্টাইল`);
 });
+$("#moodToggle").checked = LS.get("moodOn", true);
+$("#moodToggle").addEventListener("change", () => { LS.set("moodOn", $("#moodToggle").checked); $("#moodLevel").classList.toggle("dim", !$("#moodToggle").checked); refreshMoodNote(); analyze(); });
+state.moodLevel = LS.get("moodLevel", "mid");
+$$("#moodLevel button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.moodLevel));
+$("#moodLevel").classList.toggle("dim", !$("#moodToggle").checked);
+$("#moodLevel").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.moodLevel = b.dataset.v; LS.set("moodLevel", state.moodLevel);
+  $$("#moodLevel button").forEach((x) => x.classList.toggle("on", x === b)); analyze();
+});
+$("#moodNoteBtn").addEventListener("click", () => { const v = state.voices.find((x) => x.id === state.selected); if (v) openMoodModal(v); });
 $("#studioToggle").checked = LS.get("studio", true);
 $("#studioToggle").addEventListener("change", () => LS.set("studio", $("#studioToggle").checked));
 
@@ -790,6 +909,7 @@ $("#generateBtn").addEventListener("click", async () => {
     if (veng === "free") {
       label.textContent = "সার্ভারের সাথে যুক্ত হচ্ছে…";
       await FREE.waitReady((sec) => (label.textContent = `সার্ভার জাগছে… ${bn(sec)} সে (প্রথমবার ১–৩ মিনিট)`));
+      if (voice.moods?.length) { label.textContent = "🎭 আবেগের নমুনা মিলিয়ে নিচ্ছি…"; await FREE.ensureVoice(voice); }
       t0 = performance.now();
     }
     const pieces = [];
@@ -799,17 +919,23 @@ $("#generateBtn").addEventListener("click", async () => {
       const prev = chunks.slice(Math.max(0, i - 2), i).map((c) => c.text).join(" ");
       const next = chunks.slice(i + 1, i + 3).map((c) => c.text).join(" ");
       let audio;
-      const rate = chunks[i].rate || 1;
+      const c = chunks[i], M = MOODS[c.mood] || MOODS.neutral, k = c.mood === "neutral" ? 0 : c.intensity || 0;
+      // ei abeg er asol recording thakle sei-i bhab dey — tokhon gati/jor kom bodlai
+      const clip = veng === "free" && k > 0 && (voice.moods || []).includes(c.mood);
+      const rate = (c.baseRate || 1) * (clip ? 1 + ((c.moodRate || 1) - 1) * 0.4 : c.moodRate || 1);
       const sp = Math.min(veng === "free" ? 1.3 : 1.2, Math.max(0.7, state.settings.speed * rate));
+      const clamp01 = (x) => Math.max(0, Math.min(1, x));
+      const elS = { ...state.settings, speed: sp, stability: clamp01(state.settings.stability + M.stab * k), style: clamp01(state.settings.style + M.style * k) };
+      const elText = EL.isV3() && M.tag && k >= 0.5 ? `${M.tag} ${c.text}` : c.text;
       for (let attempt = 1; ; attempt++) {
-        try { audio = veng === "free" ? await FREE.tts(voice, chunks[i].text, sp, $("#verifyToggle").checked) : await EL.tts(voice.id, chunks[i].text, prev, next, { ...state.settings, speed: sp }); break; }
+        try { audio = veng === "free" ? await FREE.tts(voice, c.text, sp, $("#verifyToggle").checked, clip ? c.mood : "") : await EL.tts(voice.id, elText, prev, next, elS); break; }
         catch (e) {
           if (attempt >= 3 || e.status === 401) throw new Error(`অংশ ${bn(i + 1)}: ${e.message}`);
           label.textContent = `আবার চেষ্টা ${bn(i + 1)}/${bn(chunks.length)}…`;
           await new Promise((r) => setTimeout(r, 3000 * attempt));
         }
       }
-      pieces.push({ audio, pause: chunks[i].pause });
+      pieces.push({ audio, pause: c.pause, gainDb: (c.gainDb || 0) * (clip ? 0.4 : 1) });
       $("#genFill").style.width = `${((i + 1) / chunks.length) * 100}%`;
     }
     label.textContent = "জোড়া লাগানো হচ্ছে…";
@@ -820,11 +946,12 @@ $("#generateBtn").addEventListener("click", async () => {
       const preset = veng === "free" ? (PRESETS[activeStyle()]?.master || "story") : "light"; // ElevenLabs already polish kora
       try { audio = addRoomTone(await masterAudio(audio, preset), marks); } catch (e) { console.warn("master failed", e); }
     }
+    audio = applyMoodGain(audio, marks, pieces.map((p) => p.gainDb));
     const item = {
       id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       title: $("#titleInput").value.trim() || text.replace(/\s+/g, " ").slice(0, 48),
       voice: voice.name, duration: audio.length / SR, created: Date.now(),
-      segments: chunks.map((c, i) => ({ text: c.text, start: marks[i][0], end: marks[i][1], pause: c.pause, reason: c.reason })),
+      segments: chunks.map((c, i) => ({ text: c.text, start: marks[i][0], end: marks[i][1], pause: c.pause, reason: c.reason, mood: c.mood, intensity: c.intensity, moodSrc: c.moodSrc })),
       wav: encodeWav(audio),
     };
     await DB.put("history", item).catch(() => {});
@@ -1028,6 +1155,115 @@ $("#saveVoiceBtn").addEventListener("click", async () => {
   } catch (e) { toast(e.message, true); }
   finally { btn.classList.remove("loading"); label.textContent = "ভয়েস ক্লোন করুন"; }
 });
+
+/* ---------- 🎭 mood samples (free engine) ---------- */
+const MOOD_SCRIPTS = {
+  happy:    { text: "ওয়াও, আমি সত্যিই পেরেছি! আজ আমার জীবনের সবচেয়ে আনন্দের দিন। চলো, সবাই মিলে উদযাপন করি!", how: "মুখে হাসি রেখে, উচ্ছ্বাস নিয়ে পড়ুন" },
+  sad:      { text: "আমি আর পারছি না… সবকিছু কেমন যেন শেষ হয়ে গেল। মা চলে যাওয়ার পর ঘরটা একদম ফাঁকা লাগে।", how: "ধীরে, ভারী গলায়, কষ্ট নিয়ে পড়ুন" },
+  fear:     { text: "শুনতে পাচ্ছ? অন্ধকারে কেউ যেন হাঁটছে… দরজাটা আস্তে আস্তে খুলে যাচ্ছে। আমার খুব ভয় করছে।", how: "কাঁপা, চাপা গলায়, রহস্য নিয়ে পড়ুন" },
+  angry:    { text: "অনেক হয়েছে! তুমি আমাকে বারবার মিথ্যা বলেছ। এখনই আমার সামনে থেকে বেরিয়ে যাও!", how: "জোর দিয়ে, রাগ নিয়ে পড়ুন (চিৎকার না করে)" },
+  surprise: { text: "কী বলছ তুমি? সত্যি? আমি তো বিশ্বাসই করতে পারছি না! এটা কীভাবে সম্ভব হলো?", how: "চোখ কপালে তুলে, অবাক হয়ে পড়ুন" },
+  whisper:  { text: "চুপ, আস্তে কথা বলো। কেউ যেন শুনতে না পায়। আমি তোমাকে একটা গোপন কথা বলবো।", how: "মাইকের কাছে মুখ এনে ফিসফিস করে পড়ুন" },
+  calm:     { text: "চোখ বন্ধ করো, ধীরে ধীরে শ্বাস নাও। সব ঠিক হয়ে যাবে, আমি তোমার পাশেই আছি।", how: "নরম, শান্ত, মমতা নিয়ে পড়ুন" },
+};
+const MREC_MAX = 15;
+let moodVoice = null, mrec = null;
+function openMoodModal(voice) {
+  if (!voice || voice.engine !== "free") return toast("আবেগের নমুনা শুধু ফ্রি ইঞ্জিনের ভয়েসে লাগে — ElevenLabs নিজেই আবেগ আনে", true);
+  moodVoice = voice; $("#moodVoiceName").textContent = voice.name;
+  renderMoodList(); openModal("#moodModal");
+}
+function renderMoodList(busy = {}) {
+  const v = moodVoice, have = new Set(v.moods || []);
+  $("#moodCount").textContent = `${bn(have.size)}/${bn(Object.keys(MOOD_SCRIPTS).length)} রেকর্ড করা`;
+  $("#moodList").innerHTML = Object.entries(MOOD_SCRIPTS).map(([m, s]) => `
+    <li class="mood-row m-${m}${have.has(m) ? " done" : ""}" data-m="${m}">
+      <div class="mood-ico">${MOODS[m].emoji}</div>
+      <div class="mood-body">
+        <div class="mood-title">${esc(MOODS[m].name)} ${have.has(m) ? `<span class="badge">✓ আছে</span>` : ""}<small class="muted"> · ${esc(s.how)}</small></div>
+        <div class="mood-script">${esc(s.text)}</div>
+        ${busy[m] ? `<div class="mood-status">${esc(busy[m])}</div>` : ""}
+      </div>
+      <div class="mood-actions">
+        <button class="btn btn-ghost btn-sm rec-mini" data-act="rec">⏺ রেকর্ড</button>
+        <button class="icon-btn" data-act="file" title="ফাইল আপলোড">📁</button>
+        ${have.has(m) ? `<button class="icon-btn" data-act="play" title="শুনুন">▶</button><button class="icon-btn danger" data-act="del" title="মুছুন">🗑</button>` : ""}
+      </div>
+    </li>`).join("");
+}
+function stopMoodRec(cancel = false) {
+  if (!mrec) return;
+  const r = mrec; mrec = null; r.cancel = cancel; clearInterval(r.timer);
+  if (r.rec.state !== "inactive") r.rec.stop();
+  r.stream.getTracks().forEach((t) => t.stop());
+}
+async function startMoodRec(m, btn) {
+  if (!navigator.mediaDevices?.getUserMedia) return toast("এই ব্রাউজারে রেকর্ড করা যাচ্ছে না (HTTPS লাগবে)", true);
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }); }
+  catch { return toast("মাইক্রোফোনের অনুমতি দিন", true); }
+  const rec = new MediaRecorder(stream), parts = [], t0 = performance.now();
+  mrec = { rec, stream, mood: m, cancel: false };
+  const me = mrec;
+  rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+  rec.onstop = () => { renderMoodList(); if (!me.cancel) saveMoodSample(m, new Blob(parts, { type: rec.mimeType }), true); };
+  rec.start(250);
+  btn.classList.add("on");
+  me.timer = setInterval(() => {
+    const t = (performance.now() - t0) / 1000;
+    btn.textContent = `⏹ ${fmt(t)} / ${fmt(MREC_MAX)}`;
+    if (t >= MREC_MAX) stopMoodRec();
+  }, 200);
+}
+async function saveMoodSample(m, blob, fromScript) {
+  const v = moodVoice; if (!v) return;
+  const status = (msg) => renderMoodList({ [m]: msg });
+  try {
+    const r = await decodeToMono(await blob.arrayBuffer(), SR, 20);
+    if (r.duration < 5) return toast("কমপক্ষে ৫ সেকেন্ড লাগবে — পুরো লেখাটা পড়ুন", true);
+    let peak = 0; for (const x of r.data) peak = Math.max(peak, Math.abs(x));
+    const g = peak > 0 ? Math.min(4, 0.9 / peak) : 1; for (let i = 0; i < r.data.length; i++) r.data[i] *= g;
+    const wav = encodeWav(r.data);
+    let refText = fromScript ? MOOD_SCRIPTS[m].text : "";
+    if (!fromScript && confirm(`ফাইলে কি নিচের লেখাটা হুবহু পড়া আছে?\n\n“${MOOD_SCRIPTS[m].text}”\n\nOK = হ্যাঁ, এটাই পড়েছি\nCancel = না, অন্য কিছু (সার্ভার নিজে শুনে লিখে নেবে)`)) refText = MOOD_SCRIPTS[m].text;
+    status("সার্ভারের সাথে যুক্ত হচ্ছে…");
+    await FREE.waitReady((sec) => status(`সার্ভার জাগছে… ${bn(sec)} সে`));
+    status("আবেগের নমুনা সেভ হচ্ছে…");
+    let meta;
+    try { meta = await FREE.addMood(v.id, m, wav, refText); }
+    catch (e) {
+      if (e.status !== 404) throw e;
+      await FREE.ensureVoice(v); meta = await FREE.addMood(v.id, m, wav, refText);
+    }
+    await DB.put("samples", wav, `${v.id}:${m}`).catch(() => {});
+    v.moods = [...new Set([...(v.moods || []), m])];
+    v.moodText = { ...(v.moodText || {}), [m]: meta.moods?.[m]?.ref_text || refText };
+    saveVoices(); renderVoices(); renderMoodList();
+    toast(`${MOODS[m].emoji} ${MOODS[m].name} আবেগ যোগ হয়েছে — গল্পে এই মুড এলে এই কণ্ঠে বলবে`);
+  } catch (e) { renderMoodList(); toast(e.message || "সেভ করা যায়নি", true); }
+}
+$("#moodList").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-act]"); if (!btn) return;
+  const m = btn.closest(".mood-row").dataset.m, act = btn.dataset.act, v = moodVoice;
+  if (act === "rec") {
+    if (mrec) { const same = mrec.mood === m; stopMoodRec(); if (same) return; }
+    if (!engineReady("free")) { toast("আগে সেটিংসে ফ্রি ইঞ্জিন সংযোগ করুন", true); return openSettings(); }
+    return startMoodRec(m, btn);
+  }
+  if (act === "file") { $("#moodFile").dataset.m = m; $("#moodFile").value = ""; return $("#moodFile").click(); }
+  if (act === "play") {
+    const b = await DB.get("samples", `${v.id}:${m}`).catch(() => null);
+    if (b) { samplePlayer.src = URL.createObjectURL(b); samplePlayer.play(); } else toast("নমুনা পাওয়া যায়নি", true);
+    return;
+  }
+  if (act === "del") {
+    if (!confirm(`${MOODS[m].name} আবেগের নমুনা মুছে ফেলবেন?`)) return;
+    await FREE.delMood(v.id, m); DB.del("samples", `${v.id}:${m}`).catch(() => {});
+    v.moods = (v.moods || []).filter((x) => x !== m); if (v.moodText) delete v.moodText[m];
+    saveVoices(); renderVoices(); renderMoodList(); toast("মুছে ফেলা হয়েছে");
+  }
+});
+$("#moodFile").addEventListener("change", (e) => { const f = e.target.files[0]; if (f) saveMoodSample(e.target.dataset.m, f, false); });
 
 /* ---------- init ---------- */
 $("#year").textContent = bn(new Date().getFullYear());

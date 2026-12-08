@@ -63,12 +63,22 @@
             <button class="chip" data-insert="[থামো 1]">১ সে</button>
             <button class="chip" data-insert="[থামো 2]">২ সে</button>
             <button class="chip" data-insert="...">…</button>
+            <span class="tb-sep"></span>
+            <span class="tb-label">আবেগ</span>
+            <button class="chip emo" data-insert="[আনন্দ]" title="আনন্দ — এরপরের লাইনগুলো খুশিতে">😄</button>
+            <button class="chip emo" data-insert="[দুঃখ]" title="দুঃখ — এরপরের লাইনগুলো কষ্টে">😢</button>
+            <button class="chip emo" data-insert="[ভয়]" title="ভয়/রহস্য">😨</button>
+            <button class="chip emo" data-insert="[রাগ]" title="রাগ">😠</button>
+            <button class="chip emo" data-insert="[অবাক]" title="অবাক">😲</button>
+            <button class="chip emo" data-insert="[ফিসফিস]" title="ফিসফিস">🤫</button>
+            <button class="chip emo" data-insert="[শান্ত]" title="শান্ত/মমতা">😌</button>
+            <button class="chip emo" data-insert="[স্বাভাবিক]" title="স্বাভাবিক — আবেগ বন্ধ">😐</button>
           </div>
         </div>
         <textarea id="textInput" spellcheck="false" placeholder="এখানে বাংলা লেখা দিন…&#10;&#10;যেমন: আসসালামু আলাইকুম। আজ আমি আপনাদের একটি গল্প শোনাবো। গল্পটা শুরু হয়েছিল এক বৃষ্টির সন্ধ্যায়…"></textarea>
         <div class="editor-foot">
           <span id="charCount">০</span>
-          <span class="muted">টিপ: <code>[থামো 1.5]</code> লিখলে ঠিক ১.৫ সেকেন্ড থামবে</span>
+          <span class="muted">টিপ: <code>[থামো 1.5]</code> লিখলে ঠিক ১.৫ সেকেন্ড থামবে · <code>[দুঃখ]</code> লিখলে প্যারার বাকিটা দুঃখে বলবে</span>
         </div>
       </div>
 
@@ -89,6 +99,23 @@
           <button data-v="talk"><b>💬 স্বাভাবিক</b><small>গল্পগুজবের মতো</small></button>
           <button data-v="drama"><b>🎭 নাটকীয়</b><small>বেশি আবেগ, লম্বা বিরতি</small></button>
         </div>
+        <div class="mood-bar">
+          <label class="switch tight">
+            <input type="checkbox" id="moodToggle" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>🎭 অটো আবেগ <small class="muted">— প্রতিটা লাইন পড়ে বুঝবে আনন্দ, দুঃখ, ভয়, রাগ, অবাক, ফিসফিস না শান্ত</small></span>
+          </label>
+          <div class="seg" id="moodLevel">
+            <button data-v="low">হালকা</button>
+            <button data-v="mid" class="on">মাঝারি</button>
+            <button data-v="high">বেশি</button>
+          </div>
+        </div>
+        <p class="mood-note" id="moodNote" hidden>
+          💡 ফ্রি ইঞ্জিন কণ্ঠের আবেগ নেয় আপনার রেকর্ডিং থেকে। এখন শুধু গতি, বিরতি আর জোর বদলে আবেগ আনছে —
+          <b>আসল কান্না, ভয়, রাগের সুর</b> পেতে প্রতিটা আবেগে ১০ সেকেন্ড করে রেকর্ড দিন।
+          <button class="btn btn-ghost btn-sm" id="moodNoteBtn">🎭 আবেগের নমুনা রেকর্ড করুন</button>
+        </p>
       </div>
 
       <div class="grid-2">
@@ -255,6 +282,20 @@
     </div>
   </div>
 
+  <!-- ========== Mood samples modal ========== -->
+  <div class="modal" id="moodModal" hidden>
+    <div class="modal-card wide">
+      <button class="x" data-close aria-label="Close">✕</button>
+      <h2>🎭 আবেগের নমুনা</h2>
+      <span class="badge" id="moodVoiceName"></span> <span class="badge" id="moodCount"></span>
+      <p class="hint" style="margin-top:10px">ফ্রি ইঞ্জিন রেকর্ডিং শুনে শুধু কণ্ঠ না, <b>বলার ভাবও</b> নকল করে। তাই প্রতিটা আবেগে লেখাটা <b>সেই ভাব নিয়ে হুবহু</b> পড়ুন (৮–১২ সেকেন্ড)।
+        গল্পে যে লাইনে যে আবেগ আসবে, সেই রেকর্ডিং দিয়েই বলবে। সবগুলো লাগবে না — যেগুলো আপনার গল্পে বেশি আসে সেগুলো দিন।</p>
+      <ul class="mood-list" id="moodList"></ul>
+      <input type="file" id="moodFile" accept="audio/*,video/*" hidden />
+      <div class="modal-foot"><button class="btn btn-primary" data-close>শেষ</button></div>
+    </div>
+  </div>
+
   <!-- ========== Settings modal ========== -->
   <div class="modal" id="settingsModal" hidden>
     <div class="modal-card narrow">
@@ -300,7 +341,7 @@
           <select id="modelSelect">
             <option value="eleven_v4">eleven_v4 — সেরা কোয়ালিটি</option>
             <option value="eleven_v4_turbo">eleven_v4_turbo — দ্রুত</option>
-            <option value="eleven_v3">eleven_v3</option>
+            <option value="eleven_v3">eleven_v3 — আবেগ ট্যাগ ([sad], [whispers]…) সহ</option>
           </select>
         </label>
       </div>
@@ -320,6 +361,7 @@
 
   <div class="toast" id="toast"></div>
   <script src="normalize.js"></script>
+  <script src="mood.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
